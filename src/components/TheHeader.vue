@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { profile } from '../data/resume'
+
+const route = useRoute()
 
 const navLinks = [
   { label: 'About', href: '#about' },
@@ -14,9 +17,43 @@ const navLinks = [
 const scrolled = ref(false)
 const menuOpen = ref(false)
 const theme = ref<'light' | 'dark'>('light')
+// Hash of the section currently in view, for scrollspy nav highlighting.
+const activeHash = ref('')
+let sectionObserver: IntersectionObserver | null = null
 
 function onScroll() {
   scrolled.value = window.scrollY > 12
+}
+
+// Observe each navigable section and mark the one nearest the top as active.
+function setupScrollSpy() {
+  const ids = navLinks.map((l) => l.href.replace('#', ''))
+  const sections = ids
+    .map((id) => document.getElementById(id))
+    .filter((el): el is HTMLElement => el !== null)
+  if (!sections.length || typeof IntersectionObserver === 'undefined') return
+
+  const visible = new Map<string, number>()
+  sectionObserver = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) visible.set(entry.target.id, entry.intersectionRatio)
+        else visible.delete(entry.target.id)
+      }
+      // Pick the section occupying the most of the viewport.
+      let topId = ''
+      let best = -1
+      for (const [id, ratio] of visible) {
+        if (ratio > best) {
+          best = ratio
+          topId = id
+        }
+      }
+      if (topId) activeHash.value = `#${topId}`
+    },
+    { rootMargin: '-40% 0px -55% 0px', threshold: [0, 0.25, 0.5, 1] },
+  )
+  sections.forEach((s) => sectionObserver!.observe(s))
 }
 
 function systemPrefersDark() {
@@ -46,9 +83,28 @@ onMounted(() => {
   })()
   theme.value = stored ?? (systemPrefersDark() ? 'dark' : 'light')
   window.addEventListener('scroll', onScroll, { passive: true })
+  setupScrollSpy()
 })
 
-onUnmounted(() => window.removeEventListener('scroll', onScroll))
+// The header persists across routes; re-wire scrollspy whenever we land on the
+// home page so the section elements exist and are observed.
+watch(
+  () => route.name,
+  async (name) => {
+    sectionObserver?.disconnect()
+    sectionObserver = null
+    activeHash.value = ''
+    if (name === 'home') {
+      await nextTick()
+      setupScrollSpy()
+    }
+  },
+)
+
+onUnmounted(() => {
+  window.removeEventListener('scroll', onScroll)
+  sectionObserver?.disconnect()
+})
 
 function initials(name: string) {
   return name
@@ -77,6 +133,8 @@ function initials(name: string) {
           <router-link
             v-for="link in navLinks"
             :key="link.href"
+            class="header__link"
+            :class="{ 'header__link--active': activeHash === link.href }"
             :to="{ path: '/', hash: link.href }"
             @click="menuOpen = false"
             >{{ link.label }}</router-link
@@ -193,6 +251,7 @@ function initials(name: string) {
 }
 
 .header__nav a {
+  position: relative;
   color: var(--text-muted);
   font-size: 0.95rem;
   font-weight: 500;
@@ -200,6 +259,29 @@ function initials(name: string) {
 
 .header__nav a:hover {
   color: var(--text);
+}
+
+/* Scrollspy underline for the section currently in view. */
+.header__link::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -6px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform 0.25s ease;
+}
+
+.header__link--active {
+  color: var(--text);
+}
+
+.header__link--active::after {
+  transform: scaleX(1);
 }
 
 .header__theme {

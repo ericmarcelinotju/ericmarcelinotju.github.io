@@ -13,6 +13,7 @@ import type {
   ProjectLink,
   Profile,
   SkillGroup,
+  Stat,
 } from './resume.types'
 
 export type {
@@ -27,6 +28,7 @@ export type {
   ProjectLink,
   Profile,
   SkillGroup,
+  Stat,
 }
 
 export const profile: Profile = {
@@ -41,6 +43,15 @@ export const profile: Profile = {
     linkedin: 'https://www.linkedin.com/in/eric-marcelino-750379204',
   },
 }
+
+// Headline metrics shown in the hero. Each figure is grounded in the
+// experience entries below — edit freely to taste.
+export const stats: Stat[] = [
+  { value: '8+', label: 'Years of experience' },
+  { value: '6', label: 'Companies & teams' },
+  { value: '12', label: 'Engineers led' },
+  { value: '20+', label: 'Projects shipped' },
+]
 
 export const skillGroups: SkillGroup[] = [
   {
