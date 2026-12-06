@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
-import { profile, languages } from '../data/resume'
+import { profile, languages, stats } from '../data/resume'
 
 // --- Pointer-follow spotlight + parallax -------------------------------------
 // The glow is moved with transform (GPU) and eased toward the cursor for a
@@ -117,6 +117,13 @@ const portrait = Object.values(portraitFiles)[0]
             LinkedIn
           </a>
         </div>
+
+        <dl class="hero__stats">
+          <div v-for="stat in stats" :key="stat.label" class="hero__stat">
+            <dt class="hero__stat-value">{{ stat.value }}</dt>
+            <dd class="hero__stat-label">{{ stat.label }}</dd>
+          </div>
+        </dl>
 
         <ul class="hero__meta">
           <li>
@@ -269,6 +276,45 @@ const portrait = Object.values(portraitFiles)[0]
   color: var(--accent);
 }
 
+/* Credibility strip — headline metrics that back up the tagline. */
+.hero__stats {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  gap: 28px 40px;
+  margin-bottom: 36px;
+}
+
+.hero__stat {
+  position: relative;
+  padding-left: 18px;
+}
+
+.hero__stat::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--accent), var(--highlight));
+}
+
+.hero__stat-value {
+  font-size: clamp(1.5rem, 3.2vw, 1.9rem);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  color: var(--text);
+}
+
+.hero__stat-label {
+  margin-top: 6px;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  line-height: 1.3;
+}
+
 .hero__meta {
   display: flex;
   flex-wrap: wrap;
@@ -350,6 +396,13 @@ const portrait = Object.values(portraitFiles)[0]
     order: 2;
     justify-self: start;
     max-width: 300px;
+  }
+}
+
+@media (max-width: 480px) {
+  .hero__stats {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 22px 24px;
   }
 }
 </style>

@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { projectList } from '../data/resume'
+import { projectList, projectScreenshots } from '../data/resume'
 
 const pad = (n: number) => String(n + 1).padStart(2, '0')
+
+// First screenshot (if any) doubles as the card cover image.
+const cover = (slug: string): string | undefined => projectScreenshots(slug)[0]
 </script>
 
 <template>
@@ -16,13 +19,28 @@ const pad = (n: number) => String(n + 1).padStart(2, '0')
           :to="{ name: 'project', params: { slug: project.slug } }"
           :aria-label="`${project.name}, view details`"
         >
-          <span class="project__index">{{ pad(i) }}</span>
-          <h3 class="project__name">{{ project.name }}</h3>
-          <p class="project__desc">{{ project.description }}</p>
-          <ul v-if="project.tech" class="project__tech">
-            <li v-for="t in project.tech" :key="t">{{ t }}</li>
-          </ul>
-          <span class="project__details">View details →</span>
+          <div
+            class="project__cover"
+            :class="{ 'project__cover--placeholder': !cover(project.slug) }"
+          >
+            <img
+              v-if="cover(project.slug)"
+              class="project__img"
+              :src="cover(project.slug)"
+              :alt="`${project.name} screenshot`"
+              loading="lazy"
+            />
+            <span v-else class="project__cover-mark">{{ pad(i) }}</span>
+          </div>
+          <div class="project__body">
+            <span class="project__index">{{ pad(i) }}</span>
+            <h3 class="project__name">{{ project.name }}</h3>
+            <p class="project__desc">{{ project.description }}</p>
+            <ul v-if="project.tech" class="project__tech">
+              <li v-for="t in project.tech" :key="t">{{ t }}</li>
+            </ul>
+            <span class="project__details">View details →</span>
+          </div>
         </router-link>
       </div>
     </div>
@@ -38,12 +56,13 @@ const pad = (n: number) => String(n + 1).padStart(2, '0')
 }
 
 .project {
-  display: block;
+  display: flex;
+  flex-direction: column;
   position: relative;
+  overflow: hidden;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 26px 24px 24px;
   color: var(--text);
   transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
@@ -52,6 +71,52 @@ const pad = (n: number) => String(n + 1).padStart(2, '0')
   transform: translateY(-4px);
   border-color: var(--accent);
   box-shadow: var(--shadow-lift);
+}
+
+/* Cover image / placeholder band at the top of each card. */
+.project__cover {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.project__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.project--link:hover .project__img {
+  transform: scale(1.04);
+}
+
+.project__cover--placeholder {
+  display: grid;
+  place-items: center;
+  background: radial-gradient(
+      120% 120% at 70% 10%,
+      var(--highlight-tint),
+      transparent 60%
+    ),
+    var(--surface-2);
+}
+
+.project__cover-mark {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 2.6rem;
+  letter-spacing: -0.04em;
+  color: var(--accent);
+  opacity: 0.3;
+  user-select: none;
+}
+
+.project__body {
+  padding: 22px 24px 24px;
 }
 
 .project__index {

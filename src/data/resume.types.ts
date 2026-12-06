@@ -17,6 +17,14 @@ export interface SkillGroup {
   items: string[]
 }
 
+/** A headline metric shown in the hero credibility strip. */
+export interface Stat {
+  /** The number/figure, e.g. "8+" or "100k". */
+  value: string
+  /** Short label under the figure, e.g. "Years of experience". */
+  label: string
+}
+
 export interface ExperienceItem {
   role: string
   company: string
