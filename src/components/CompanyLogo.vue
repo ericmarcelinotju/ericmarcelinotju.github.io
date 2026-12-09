@@ -71,6 +71,6 @@ function initials(name: string): string {
   height: 100%;
   font-weight: 700;
   color: #fff;
-  background: linear-gradient(135deg, var(--accent), var(--accent-light));
+  background: linear-gradient(135deg, var(--action), var(--action-strong));
 }
 </style>

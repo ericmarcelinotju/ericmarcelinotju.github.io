@@ -35,7 +35,7 @@ export const profile: Profile = {
   name: 'Eric Marcelino',
   title: 'Tech Lead',
   tagline:
-    'Passionate and disciplined Software Engineer with 8+ years of experience building robust solutions across web, mobile, desktop, and IoT. Skilled in Go, Vue.js, Flutter, and DevOps practices — a fast learner and proactive team contributor.',
+    'I lead engineering teams and design the systems they build on. I have led 12 engineers across three teams and architected real-time systems handling ~100,000 concurrent transactions at under 200ms. I work mostly in Go, Vue.js and Flutter.',
   location: 'Indonesia',
   email: 'ericmarcelinotju@gmail.com',
   links: {
@@ -463,15 +463,15 @@ export function findProject(slug: string): Project | undefined {
 // that folder and the detail-page carousel shows them, sorted by filename — use
 // `1.png`, `2.png`, … (or any names that sort the way you want) to control the
 // order. When the same image exists in multiple formats, the order of
-// preference is png > webp > jpeg > jpg.
+// preference is webp > png > jpeg > jpg (prefer WebP: it is far lighter).
 const screenshotFiles = import.meta.glob(
   '../assets/projects/*/*.{png,jpg,jpeg,webp}',
   { eager: true, import: 'default' },
 ) as Record<string, string>
 
 const screenshotExtPriority: Record<string, number> = {
-  png: 0,
-  webp: 1,
+  webp: 0,
+  png: 1,
   jpeg: 2,
   jpg: 3,
 }

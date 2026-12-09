@@ -11,8 +11,7 @@ const navLinks = [
   { label: 'Experience', href: '#experience' },
   { label: 'Case studies', href: '#case-studies' },
   { label: 'Projects', href: '#projects' },
-  { label: 'Achievements', href: '#achievements' },
-  { label: 'Education', href: '#education' },
+  { label: 'Education', href: '#background' },
 ]
 
 const scrolled = ref(false)
@@ -236,7 +235,7 @@ function initials(name: string) {
   height: 34px;
   border-radius: 9px;
   font-size: 0.85rem;
-  background: linear-gradient(135deg, var(--accent), var(--accent-light));
+  background: linear-gradient(135deg, var(--action), var(--action-strong));
   color: #fff;
 }
 

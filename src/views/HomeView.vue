@@ -4,8 +4,7 @@ import SkillsSection from '../components/SkillsSection.vue'
 import ExperienceSection from '../components/ExperienceSection.vue'
 import CaseStudiesSection from '../components/CaseStudiesSection.vue'
 import ProjectsSection from '../components/ProjectsSection.vue'
-import AchievementsSection from '../components/AchievementsSection.vue'
-import EducationSection from '../components/EducationSection.vue'
+import BackgroundSection from '../components/BackgroundSection.vue'
 </script>
 
 <template>
@@ -15,7 +14,6 @@ import EducationSection from '../components/EducationSection.vue'
     <ExperienceSection />
     <CaseStudiesSection />
     <ProjectsSection />
-    <AchievementsSection />
-    <EducationSection />
+    <BackgroundSection />
   </main>
 </template>

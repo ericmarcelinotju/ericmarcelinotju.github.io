@@ -82,11 +82,11 @@ watchEffect(() => {
       <!-- Animated carousel of screenshots, or placeholder slides until images
            are dropped at src/assets/projects/<slug>-1.png, -2.png, … — see
            resume.ts for the naming convention. -->
-      <div class="shot" v-reveal>
+      <div class="shot">
         <ProjectCarousel :images="screenshots" :alt="project.name" />
       </div>
 
-      <section class="project__body" v-reveal>
+      <section class="project__body">
         <p v-if="project.summary" class="project__summary">
           {{ project.summary }}
         </p>
@@ -191,7 +191,7 @@ watchEffect(() => {
 }
 
 .project__link:hover {
-  color: var(--accent-light);
+  color: var(--accent);
 }
 
 .project__link-icon {
