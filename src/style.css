@@ -24,8 +24,12 @@
   /* Accent family is derived from the semantic roles so every component
      tracks the brand palette without per-component edits. */
   --accent: var(--primary);
-  --accent-light: #5b9fd6;
+  --accent-light: #1f5a9c;
   --accent-strong: #1f5a9c;
+  /* Filled controls (white text on blue). Kept the same in both themes so
+     white text always reads at 4.5:1 or more. */
+  --action: var(--sapphire-sky);
+  --action-strong: #1f5a9c;
   --accent-ring: rgba(39, 111, 191, 0.18);
   --hero-glow-1: rgba(146, 213, 230, 0.18);
   --hero-glow-2: rgba(39, 111, 191, 0.12);
@@ -38,7 +42,7 @@
   --surface-2: #eef5f9;
   --text: #14303f;
   --text-muted: #57707f;
-  --text-faint: #8aa0ad;
+  --text-faint: #5f7684;
   --border: rgba(31, 89, 120, 0.14);
   --border-strong: rgba(31, 89, 120, 0.22);
   --shadow: 0 10px 30px rgba(31, 89, 120, 0.08);
@@ -63,8 +67,8 @@
        on the secondary (sapphire) for legibility on dark surfaces. */
     --primary: var(--twilight-indigo);
     --secondary: var(--sapphire-sky);
-    --accent: var(--secondary);
-    --accent-light: #5b9fd6;
+    --accent: #62a8e4;
+    --accent-light: #8cc0ec;
     --accent-strong: #1f5a9c;
     --accent-ring: rgba(39, 111, 191, 0.24);
     --highlight-tint: rgba(161, 239, 139, 0.14);
@@ -76,7 +80,7 @@
     --surface-2: #1c3443;
     --text: #e8eef3;
     --text-muted: #9fb2c0;
-    --text-faint: #6c8493;
+    --text-faint: #8a9fae;
     --border: rgba(148, 180, 200, 0.16);
     --border-strong: rgba(148, 180, 200, 0.26);
     --shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
@@ -91,8 +95,8 @@
 [data-theme='dark'] {
   --primary: var(--twilight-indigo);
   --secondary: var(--sapphire-sky);
-  --accent: var(--secondary);
-  --accent-light: #5b9fd6;
+  --accent: #62a8e4;
+  --accent-light: #8cc0ec;
   --accent-strong: #1f5a9c;
   --accent-ring: rgba(39, 111, 191, 0.24);
   --highlight-tint: rgba(161, 239, 139, 0.14);
@@ -104,7 +108,7 @@
   --surface-2: #1c3443;
   --text: #e8eef3;
   --text-muted: #9fb2c0;
-  --text-faint: #6c8493;
+  --text-faint: #8a9fae;
   --border: rgba(148, 180, 200, 0.16);
   --border-strong: rgba(148, 180, 200, 0.26);
   --shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
@@ -153,6 +157,11 @@ a:hover {
   color: var(--accent-light);
 }
 
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
 img {
   max-width: 100%;
   display: block;
@@ -192,26 +201,6 @@ img {
   max-width: 60ch;
   color: var(--text-muted);
   font-size: 1.02rem;
-}
-
-/* Scroll-reveal: progressively enhanced. Elements start hidden, the v-reveal
-   directive adds .is-visible when they enter the viewport. Under reduced
-   motion the directive reveals immediately and the transition is suppressed. */
-.reveal {
-  opacity: 0;
-  transform: translateY(20px);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .reveal {
-    transition: opacity 0.7s cubic-bezier(0.16, 1, 0.3, 1),
-      transform 0.7s cubic-bezier(0.16, 1, 0.3, 1);
-  }
-}
-
-.reveal.is-visible {
-  opacity: 1;
-  transform: none;
 }
 
 @media (max-width: 640px) {

@@ -4,7 +4,7 @@ import { skillGroups } from '../data/resume'
 
 <template>
   <section id="skills" class="section">
-    <div class="container" v-reveal>
+    <div class="container">
       <h2 class="section__title">Skills &amp; tooling</h2>
       <dl class="skills">
         <div v-for="group in skillGroups" :key="group.category" class="skills__row">

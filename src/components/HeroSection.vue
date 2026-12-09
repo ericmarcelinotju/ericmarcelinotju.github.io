@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { profile, languages, stats } from '../data/resume'
+import { caseStudies } from '../data/caseStudies'
+import CaseDiagram from './CaseDiagram.vue'
 
 // --- Pointer-follow spotlight + parallax -------------------------------------
 // The glow is moved with transform (GPU) and eased toward the cursor for a
@@ -68,14 +70,6 @@ onMounted(() => {
 
 onUnmounted(() => cleanup?.())
 
-// Initials for the monogram shown until a real portrait is added.
-const mark = profile.name
-  .split(' ')
-  .map((p) => p[0])
-  .join('')
-  .slice(0, 2)
-  .toUpperCase()
-
 // Auto-detect an optional portrait. Drop a file at one of:
 //   src/assets/portrait.jpg | .jpeg | .png | .webp
 // and the hero upgrades from the monogram placeholder to the photo. No code
@@ -85,6 +79,9 @@ const portraitFiles = import.meta.glob(
   { eager: true, import: 'default' },
 ) as Record<string, string>
 const portrait = Object.values(portraitFiles)[0]
+
+// Without a portrait, the hero shows the first case study's diagram instead.
+const featured = caseStudies[0]
 </script>
 
 <template>
@@ -136,16 +133,22 @@ const portrait = Object.values(portraitFiles)[0]
         </ul>
       </div>
 
-      <div class="hero__visual" aria-hidden="true">
+      <div class="hero__visual">
         <img
           v-if="portrait"
           class="hero__portrait"
           :src="portrait"
           :alt="profile.name"
         />
-        <div v-else class="hero__placeholder">
-          <span class="hero__mark">{{ mark }}</span>
-        </div>
+        <router-link
+          v-else
+          class="hero__case"
+          :to="{ name: 'case-study', params: { slug: featured.slug } }"
+        >
+          <CaseDiagram :kind="featured.diagram" />
+          <span class="hero__case-kicker">Case study</span>
+          <span class="hero__case-title">{{ featured.title }} →</span>
+        </router-link>
       </div>
     </div>
   </section>
@@ -155,6 +158,9 @@ const portrait = Object.values(portraitFiles)[0]
 .hero {
   position: relative;
   overflow: hidden;
+  display: flex;
+  align-items: center;
+  min-height: 100svh;
   background: radial-gradient(
       1100px 560px at 85% -15%,
       var(--hero-glow-1),
@@ -254,13 +260,13 @@ const portrait = Object.values(portraitFiles)[0]
 }
 
 .btn--primary {
-  background: var(--accent);
+  background: var(--action);
   color: #fff;
   box-shadow: 0 8px 20px var(--accent-ring);
 }
 
 .btn--primary:hover {
-  background: var(--accent-strong);
+  background: var(--action-strong);
   color: #fff;
   box-shadow: var(--shadow-lift);
 }
@@ -343,7 +349,7 @@ const portrait = Object.values(portraitFiles)[0]
 .hero__visual {
   justify-self: end;
   width: 100%;
-  max-width: 380px;
+  max-width: 440px;
   /* Subtle parallax driven by the same pointer loop (px/py are -1..1). */
   transform: translate3d(calc(var(--px, 0) * 7px), calc(var(--py, 0) * 7px), 0);
   will-change: transform;
@@ -358,33 +364,44 @@ const portrait = Object.values(portraitFiles)[0]
   box-shadow: var(--shadow-lift);
 }
 
-.hero__placeholder {
-  position: relative;
-  display: grid;
-  place-items: center;
-  aspect-ratio: 4 / 5;
-  overflow: hidden;
-  border-radius: var(--radius);
+.hero__case {
+  display: block;
+  padding: 14px 14px 20px;
+  border-radius: calc(var(--radius) + 4px);
   border: 1px solid var(--border);
-  background: radial-gradient(
-      120% 90% at 70% 10%,
-      var(--hero-glow-1),
-      transparent 60%
-    ),
-    var(--surface-2);
+  background: var(--surface);
+  box-shadow: var(--shadow-lift);
+  color: var(--text);
+  transition: transform 0.2s ease, border-color 0.2s ease;
 }
 
-.hero__mark {
+.hero__case:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.hero__case-kicker {
+  display: block;
+  margin: 16px 6px 2px;
   font-family: var(--font-mono);
-  font-weight: 700;
-  font-size: clamp(5rem, 12vw, 8rem);
-  letter-spacing: -0.04em;
+  font-size: 0.76rem;
+  letter-spacing: 0.04em;
   color: var(--accent);
-  opacity: 0.32;
-  user-select: none;
+}
+
+.hero__case-title {
+  display: block;
+  margin: 0 6px;
+  font-size: 1.1rem;
+  font-weight: 700;
 }
 
 @media (max-width: 820px) {
+  .hero {
+    min-height: 0;
+  }
+
   .hero__inner {
     grid-template-columns: 1fr;
     gap: 40px;
@@ -395,11 +412,30 @@ const portrait = Object.values(portraitFiles)[0]
   .hero__visual {
     order: 2;
     justify-self: start;
-    max-width: 300px;
+    max-width: 440px;
   }
 }
 
 @media (max-width: 480px) {
+  .hero__actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .hero__actions .btn {
+    text-align: center;
+  }
+
+  .hero__actions .btn--primary {
+    grid-column: 1 / -1;
+  }
+
+  .hero__meta a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
   .hero__stats {
     grid-template-columns: repeat(2, 1fr);
     gap: 22px 24px;

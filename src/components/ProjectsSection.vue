@@ -9,7 +9,7 @@ const cover = (slug: string): string | undefined => projectScreenshots(slug)[0]
 
 <template>
   <section id="projects" class="section">
-    <div class="container" v-reveal>
+    <div class="container">
       <h2 class="section__title">Selected projects</h2>
       <div class="projects">
         <router-link
@@ -146,7 +146,7 @@ const cover = (slug: string): string | undefined => projectScreenshots(slug)[0]
 }
 
 .project--link:hover .project__details {
-  color: var(--accent-light);
+  color: var(--accent);
   transform: translateX(3px);
 }
 

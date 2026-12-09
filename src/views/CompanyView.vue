@@ -70,7 +70,7 @@ watchEffect(() => {
         </div>
       </header>
 
-      <section v-for="(role, i) in company.roles" :key="i" class="role" v-reveal>
+      <section v-for="(role, i) in company.roles" :key="i" class="role">
         <div class="role__head">
           <h2 class="role__title">{{ role.role }}</h2>
           <span class="role__period">{{ role.period }}</span>
@@ -151,7 +151,7 @@ watchEffect(() => {
 }
 
 .company__website:hover {
-  color: var(--accent-light);
+  color: var(--accent);
 }
 
 .company__website-arrow {
