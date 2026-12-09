@@ -5,7 +5,7 @@ import CaseDiagram from './CaseDiagram.vue'
 
 <template>
   <section id="case-studies" class="section">
-    <div class="container" v-reveal>
+    <div class="container">
       <h2 class="section__title">Case studies</h2>
       <p class="section__lead">
         How I designed three systems that other teams build on, and why.

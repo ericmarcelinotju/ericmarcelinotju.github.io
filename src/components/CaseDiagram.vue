@@ -219,7 +219,7 @@ svg {
 }
 
 .diagram__core {
-  fill: var(--accent);
+  fill: var(--action);
 }
 
 .diagram__chip {
