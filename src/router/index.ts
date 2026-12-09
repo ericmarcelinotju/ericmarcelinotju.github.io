@@ -15,6 +15,11 @@ const router = createRouter({
       name: 'project',
       component: () => import('../views/ProjectView.vue'),
     },
+    {
+      path: '/case-study/:slug',
+      name: 'case-study',
+      component: () => import('../views/CaseStudyView.vue'),
+    },
     // Unknown paths fall back to the home page.
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],

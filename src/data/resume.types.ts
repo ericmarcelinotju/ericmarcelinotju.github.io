@@ -99,3 +99,31 @@ export interface Company {
   period: string
   roles: CompanyRole[]
 }
+
+/** Which architecture diagram a case study draws. */
+export type CaseDiagramKind = 'kernel' | 'gateway' | 'iam'
+
+/** A design decision and the reason behind it, shown on a case study page. */
+export interface CaseDecision {
+  title: string
+  body: string
+}
+
+/** A long-form write-up of one system design, with its own detail page. */
+export interface CaseStudy {
+  slug: string
+  title: string
+  /** One line shown on the home page row. */
+  summary: string
+  /** Where and in what role, e.g. "Tech Lead at Jejakin". Optional. */
+  context?: string
+  tags: string[]
+  diagram: CaseDiagramKind
+  /** Why the system was needed. */
+  problem: string
+  /** How it was designed, one paragraph per entry. */
+  approach: string[]
+  decisions: CaseDecision[]
+  /** What it changed, one point per entry. */
+  outcomes: string[]
+}

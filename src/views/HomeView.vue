@@ -2,6 +2,7 @@
 import HeroSection from '../components/HeroSection.vue'
 import SkillsSection from '../components/SkillsSection.vue'
 import ExperienceSection from '../components/ExperienceSection.vue'
+import CaseStudiesSection from '../components/CaseStudiesSection.vue'
 import ProjectsSection from '../components/ProjectsSection.vue'
 import AchievementsSection from '../components/AchievementsSection.vue'
 import EducationSection from '../components/EducationSection.vue'
@@ -12,6 +13,7 @@ import EducationSection from '../components/EducationSection.vue'
     <HeroSection />
     <SkillsSection />
     <ExperienceSection />
+    <CaseStudiesSection />
     <ProjectsSection />
     <AchievementsSection />
     <EducationSection />
