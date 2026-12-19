@@ -21,6 +21,7 @@ const plugins = [
 const clients = ['Web', 'Mobile', 'Partner API']
 const services = ['Orders', 'Users', 'Payments']
 const apps = ['HR', 'Finance', 'Operations']
+const tenants = ['A', 'B', 'C']
 </script>
 
 <template>
@@ -106,6 +107,59 @@ const apps = ['HR', 'Finance', 'Operations']
       <g v-for="(s, i) in services" :key="s">
         <rect class="diagram__node" x="372" :y="43 + i * 72" width="96" height="30" rx="8" />
         <text class="diagram__label" x="420" :y="62 + i * 72">{{ s }}</text>
+      </g>
+    </svg>
+
+    <!-- Tenants, tenant router, one database per tenant -->
+    <svg
+      v-else-if="kind === 'multidb'"
+      viewBox="0 0 480 260"
+      role="img"
+      aria-label="Requests from three tenants pass through one tenant router, which connects each to its own database"
+    >
+      <g class="diagram__lines">
+        <line v-for="(_, i) in tenants" :key="`t${i}`" x1="108" :y1="58 + i * 72" x2="170" :y2="58 + i * 72" />
+        <line v-for="(_, i) in tenants" :key="`d${i}`" x1="310" :y1="58 + i * 72" x2="380" :y2="58 + i * 72" />
+      </g>
+      <g class="diagram__pulses">
+        <line
+          v-for="(_, i) in tenants"
+          :key="`tp${i}`"
+          x1="108"
+          :y1="58 + i * 72"
+          x2="170"
+          :y2="58 + i * 72"
+          :style="{ animationDelay: `${i * 0.6}s` }"
+        />
+        <line
+          v-for="(_, i) in tenants"
+          :key="`dp${i}`"
+          x1="310"
+          :y1="58 + i * 72"
+          x2="380"
+          :y2="58 + i * 72"
+          :style="{ animationDelay: `${0.8 + i * 0.6}s` }"
+        />
+      </g>
+      <g v-for="(t, i) in tenants" :key="t">
+        <rect class="diagram__node" x="12" :y="43 + i * 72" width="96" height="30" rx="8" />
+        <text class="diagram__label diagram__label--mono" x="60" :y="62 + i * 72">
+          {{ t.toLowerCase() }}.app.io
+        </text>
+      </g>
+      <rect class="diagram__core" x="170" y="40" width="140" height="180" rx="12" />
+      <text class="diagram__core-label" x="240" y="70">Tenant router</text>
+      <g v-for="(m, i) in ['Resolve tenant', 'Catalog lookup', 'Connection pool', 'Migrations']" :key="m">
+        <rect class="diagram__chip" x="186" :y="88 + i * 31" width="108" height="23" rx="6" />
+        <text class="diagram__chip-label" x="240" :y="103 + i * 31">{{ m }}</text>
+      </g>
+      <g v-for="(t, i) in tenants" :key="`db${t}`">
+        <path
+          class="diagram__node"
+          :d="`M380 ${44 + i * 72} v28 a44 7 0 0 0 88 0 v-28`"
+        />
+        <ellipse class="diagram__node" cx="424" :cy="44 + i * 72" rx="44" ry="7" />
+        <text class="diagram__label" x="424" :y="69 + i * 72">Tenant {{ t }}</text>
       </g>
     </svg>
 
@@ -234,6 +288,12 @@ text {
   fill: var(--text);
   font-size: 12px;
   font-weight: 600;
+}
+
+.diagram__label--mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .diagram__sub {

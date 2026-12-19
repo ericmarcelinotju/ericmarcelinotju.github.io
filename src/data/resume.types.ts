@@ -101,7 +101,7 @@ export interface Company {
 }
 
 /** Which architecture diagram a case study draws. */
-export type CaseDiagramKind = 'kernel' | 'gateway' | 'iam'
+export type CaseDiagramKind = 'kernel' | 'gateway' | 'iam' | 'multidb'
 
 /** A design decision and the reason behind it, shown on a case study page. */
 export interface CaseDecision {
