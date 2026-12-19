@@ -1,203 +1,635 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { CaseDiagramKind } from '../data/resume.types'
 
-// Small architecture diagrams for the case studies, drawn in SVG with the
-// site's colour tokens so they follow the light and dark themes. Pulses run
-// along the connecting lines; under reduced motion the lines stay still.
-withDefaults(defineProps<{ kind: CaseDiagramKind; large?: boolean }>(), {
+// Isometric architecture scenes for the case studies, drawn in SVG with the
+// site's colour tokens so they follow the light and dark themes. Each scene
+// sits on a gridded floor: devices and people on one side, the system in the
+// middle, and small packets travelling along the tracks between them. Under
+// reduced motion nothing moves; the scene is drawn at rest.
+const props = withDefaults(defineProps<{ kind: CaseDiagramKind; large?: boolean }>(), {
   large: false,
 })
 
-// Kernel-plugin: a hub with six plugins around it.
-const plugins = [
-  { x: 60, y: 46, label: 'Billing' },
-  { x: 240, y: 22, label: 'Reports' },
-  { x: 420, y: 46, label: 'Notify' },
-  { x: 60, y: 214, label: 'Inventory' },
-  { x: 240, y: 238, label: 'Client A' },
-  { x: 420, y: 214, label: 'Audit' },
-]
+const reduce =
+  typeof window !== 'undefined' &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
-const clients = ['Web', 'Mobile', 'Partner API']
-const services = ['Orders', 'Users', 'Payments']
-const apps = ['HR', 'Finance', 'Operations']
-const tenants = ['A', 'B', 'C']
+type Tone = 'core' | 'node' | 'accent'
+type Shape = 'box' | 'cyl' | 'person' | 'monitor' | 'phone' | 'door' | 'hub' | 'plug'
+
+interface Block {
+  shape: Shape
+  /** Footprint origin and size, in grid units. */
+  x: number
+  y: number
+  w: number
+  d: number
+  /** Overall height (labels sit above it), and how far above the floor it starts. */
+  h: number
+  z?: number
+  tone: Tone
+  label?: string
+  sub?: string
+  /** Stacked layers, for a server rack or a database. */
+  layers?: number
+  /** Plug in and out: slide this far (grid units) toward `toward`, with a delay. */
+  plug?: { dx: number; dy: number; delay: number }
+  /** For a hub: the sockets in its wall, by angle, each glowing in time with its plug. */
+  sockets?: { a: number; delay: number }[]
+}
+
+interface Link {
+  from: [number, number]
+  to: [number, number]
+  delay: number
+}
+
+interface Scene {
+  label: string
+  blocks: Block[]
+  links: Link[]
+  /** Leave the packets out (the kernel scene animates its plugs instead). */
+  noPackets?: boolean
+}
+
+// --- Projection ------------------------------------------------------------
+const U = 19 // pixels per grid unit
+const COS = Math.cos(Math.PI / 6)
+const SIN = 0.5
+
+type P = [number, number]
+function iso(x: number, y: number, z = 0): P {
+  return [(x - y) * COS * U, (x + y) * SIN * U - z * U]
+}
+const f1 = (n: number) => n.toFixed(1)
+const pts = (list: P[]) => list.map(([a, b]) => `${f1(a)},${f1(b)}`).join(' ')
+const line = (a: P, b: P) => `M${f1(a[0])},${f1(a[1])} L${f1(b[0])},${f1(b[1])}`
+
+// --- Primitives ------------------------------------------------------------
+// Every shape is drawn as a list of these, back to front.
+interface Prim {
+  el: 'polygon' | 'path' | 'ellipse' | 'circle'
+  cls: string
+  points?: string
+  d?: string
+  cx?: number
+  cy?: number
+  rx?: number
+  ry?: number
+  r?: number
+  /** Animated polygon points (SMIL), looping. */
+  anim?: { values: string; dur: number }
+  /** Fades in while the plug with this delay is docked. */
+  glow?: number
+}
+
+function boxPrims(x: number, y: number, z: number, w: number, d: number, h: number, tone: string, extra = ''): Prim[] {
+  const t = z + h
+  return [
+    { el: 'polygon', cls: `f-left t-${tone} ${extra}`, points: pts([iso(x, y + d, z), iso(x + w, y + d, z), iso(x + w, y + d, t), iso(x, y + d, t)]) },
+    { el: 'polygon', cls: `f-right t-${tone} ${extra}`, points: pts([iso(x + w, y, z), iso(x + w, y + d, z), iso(x + w, y + d, t), iso(x + w, y, t)]) },
+    { el: 'polygon', cls: `f-top t-${tone} ${extra}`, points: pts([iso(x, y, t), iso(x + w, y, t), iso(x + w, y + d, t), iso(x, y + d, t)]) },
+  ]
+}
+
+// An isometric circle of radius r is an ellipse sqrt(1.5) r wide, 1/sqrt(2) r tall.
+const RX = Math.SQRT2 * COS
+const RY = Math.SQRT2 * SIN
+
+function cylPrims(cx: number, cy: number, r: number, z: number, h: number, tone: string, extra = ''): Prim[] {
+  const [sx, base] = iso(cx, cy, z)
+  const rx = r * U * RX
+  const ry = r * U * RY
+  const top = base - h * U
+  return [
+    { el: 'path', cls: `f-left t-${tone} ${extra}`, d: `M${f1(sx - rx)},${f1(top)} L${f1(sx - rx)},${f1(base)} A${f1(rx)},${f1(ry)} 0 0 0 ${f1(sx + rx)},${f1(base)} L${f1(sx + rx)},${f1(top)} Z` },
+    { el: 'ellipse', cls: `f-top t-${tone} ${extra}`, cx: sx, cy: top, rx, ry },
+  ]
+}
+
+// The +x face of a thin upright slab, inset: a lit screen.
+function screenPrims(x: number, y: number, z: number, d: number, h: number, inset: number): Prim[] {
+  return [{
+    el: 'polygon',
+    cls: 'screen',
+    points: pts([iso(x, y + inset, z + inset), iso(x, y + d - inset, z + inset), iso(x, y + d - inset, z + h - inset), iso(x, y + inset, z + h - inset)]),
+  }, {
+    // A header bar and two lines of "content" on the screen.
+    el: 'polygon',
+    cls: 'screen-ui',
+    points: pts([iso(x, y + inset * 2, z + h - inset * 2.2), iso(x, y + d - inset * 2, z + h - inset * 2.2), iso(x, y + d - inset * 2, z + h - inset * 3.2), iso(x, y + inset * 2, z + h - inset * 3.2)]),
+  }]
+}
+
+function shapePrims(b: Block): Prim[] {
+  const z = b.z ?? 0
+  const cx = b.x + b.w / 2
+  const cy = b.y + b.d / 2
+  switch (b.shape) {
+    case 'box': {
+      const layers = b.layers ?? 1
+      const gap = layers > 1 ? 0.1 : 0
+      const lh = (b.h - gap * (layers - 1)) / layers
+      const out: Prim[] = []
+      for (let l = 0; l < layers; l++) {
+        const lz = z + l * (lh + gap)
+        out.push(...boxPrims(b.x, b.y, lz, b.w, b.d, lh, b.tone))
+        if (layers > 1) {
+          // A status light on the front of each server unit.
+          const [lx, ly] = iso(b.x + b.w, b.y + b.d * 0.8, lz + lh / 2)
+          out.push({ el: 'circle', cls: 'led', cx: lx, cy: ly, r: 1.8 })
+        }
+      }
+      return out
+    }
+    case 'cyl': {
+      const layers = b.layers ?? 1
+      const gap = layers > 1 ? 0.12 : 0
+      const lh = (b.h - gap * (layers - 1)) / layers
+      const out: Prim[] = []
+      for (let l = 0; l < layers; l++) {
+        out.push(...cylPrims(cx, cy, Math.min(b.w, b.d) / 2, z + l * (lh + gap), lh, b.tone))
+      }
+      return out
+    }
+    case 'person': {
+      // A standing figure facing the flow: legs, torso, arms and a head.
+      // Its left and right run along y, so parts are drawn back to front.
+      const legH = 0.6
+      const torsoH = 0.72
+      const out: Prim[] = [
+        ...cylPrims(cx, cy - 0.52, 0.13, z + legH - 0.05, 0.62, b.tone), // back arm
+        ...cylPrims(cx, cy - 0.18, 0.15, z, legH, b.tone), // back leg
+        ...cylPrims(cx, cy + 0.18, 0.15, z, legH, b.tone), // front leg
+        ...cylPrims(cx, cy, 0.4, z + legH - 0.04, torsoH, b.tone), // torso
+        ...cylPrims(cx, cy + 0.52, 0.13, z + legH - 0.05, 0.62, b.tone), // front arm
+      ]
+      const headR = 0.34
+      const [hx, hy] = iso(cx, cy, z + legH + torsoH + headR * 0.95)
+      out.push({ el: 'circle', cls: `head t-${b.tone}`, cx: hx, cy: hy, r: headR * U * 1.05 })
+      out.push({ el: 'circle', cls: 'head-shine', cx: hx - headR * U * 0.35, cy: hy - headR * U * 0.35, r: headR * U * 0.3 })
+      return out
+    }
+    case 'monitor': {
+      // A desktop: foot, neck, then a thin screen facing the flow (+x).
+      const sw = 0.16
+      const sx = cx - sw / 2
+      const out: Prim[] = [
+        ...boxPrims(cx - 0.45, cy - 0.45, z, 0.9, 0.9, 0.08, b.tone),
+        ...boxPrims(cx - 0.08, cy - 0.08, z + 0.08, 0.16, 0.16, 0.45, b.tone),
+        ...boxPrims(sx, b.y, z + 0.5, sw, b.d, b.h - 0.5, b.tone),
+      ]
+      out.push(...screenPrims(sx + sw, b.y, z + 0.5, b.d, b.h - 0.5, 0.09))
+      return out
+    }
+    case 'phone': {
+      // A smartphone standing on its edge, screen facing the flow (+x).
+      const pw = 0.14
+      const px = cx - pw / 2
+      const out: Prim[] = [...boxPrims(px, b.y, z, pw, b.d, b.h, b.tone)]
+      out.push(...screenPrims(px + pw, b.y, z, b.d, b.h, 0.07))
+      // Camera notch.
+      const [nx, ny] = iso(px + pw, cy, z + b.h - 0.07)
+      out.push({ el: 'circle', cls: 'notch', cx: nx, cy: ny + 2.5, r: 1.4 })
+      return out
+    }
+    case 'door':
+      return doorPrims(b)
+    case 'hub':
+      return hubPrims(b)
+    case 'plug':
+      return plugPrims(b)
+  }
+}
+
+// A box turned to face direction (ux, uy): length along it, width across.
+// Only the side faces turned toward the viewer (normal x + y > 0) are drawn.
+function orientedBox(cx: number, cy: number, ux: number, uy: number, len: number, wid: number, z: number, h: number, tone: string): Prim[] {
+  const tx = -uy
+  const ty = ux
+  const at = (s: number, r: number, zz: number) =>
+    iso(cx + ux * s * len / 2 + tx * r * wid / 2, cy + uy * s * len / 2 + ty * r * wid / 2, zz)
+  const sides: { n: [number, number]; c: [number, number][] }[] = [
+    { n: [ux, uy], c: [[1, -1], [1, 1]] },
+    { n: [-ux, -uy], c: [[-1, 1], [-1, -1]] },
+    { n: [tx, ty], c: [[1, 1], [-1, 1]] },
+    { n: [-tx, -ty], c: [[-1, -1], [1, -1]] },
+  ]
+  const out: Prim[] = []
+  for (const side of sides) {
+    if (side.n[0] + side.n[1] <= 0) continue
+    const [a, b] = side.c
+    const shade = side.n[1] > side.n[0] ? 'f-left' : 'f-right'
+    out.push({
+      el: 'polygon',
+      cls: `${shade} t-${tone}`,
+      points: pts([at(a[0], a[1], z), at(b[0], b[1], z), at(b[0], b[1], z + h), at(a[0], a[1], z + h)]),
+    })
+  }
+  out.push({
+    el: 'polygon',
+    cls: `f-top t-${tone}`,
+    points: pts([at(-1, -1, z + h), at(1, -1, z + h), at(1, 1, z + h), at(-1, 1, z + h)]),
+  })
+  return out
+}
+
+// Sockets and plugs share one height, so the pins line up with the holes.
+const SOCKET_Z = 0.72
+
+// The kernel: a round hub with a socket in its wall for each plugin. Sockets
+// on the far side are hidden by the hub itself, so only the near ones are drawn.
+function hubPrims(b: Block): Prim[] {
+  const cx = b.x + b.w / 2
+  const cy = b.y + b.d / 2
+  const r = Math.min(b.w, b.d) / 2
+  const out: Prim[] = [...cylPrims(cx, cy, r, b.z ?? 0, b.h, b.tone)]
+  for (const s of b.sockets ?? []) {
+    const ux = Math.cos(s.a)
+    const uy = Math.sin(s.a)
+    if (ux + uy < 0.2) continue
+    const tx = -uy
+    const ty = ux
+    const wx = cx + ux * (r + 0.02)
+    const wy = cy + uy * (r + 0.02)
+    const plate = pts([
+      iso(wx - tx * 0.42, wy - ty * 0.42, SOCKET_Z - 0.34),
+      iso(wx + tx * 0.42, wy + ty * 0.42, SOCKET_Z - 0.34),
+      iso(wx + tx * 0.42, wy + ty * 0.42, SOCKET_Z + 0.34),
+      iso(wx - tx * 0.42, wy - ty * 0.42, SOCKET_Z + 0.34),
+    ])
+    out.push({ el: 'polygon', cls: 'socket', points: plate })
+    out.push({ el: 'polygon', cls: 'socket-glow', points: plate, glow: s.delay })
+    for (const side of [-1, 1]) {
+      const hx = wx + tx * 0.15 * side
+      const hy = wy + ty * 0.15 * side
+      out.push({ el: 'path', cls: 'hole', d: line(iso(hx, hy, SOCKET_Z - 0.12), iso(hx, hy, SOCKET_Z + 0.12)) })
+    }
+  }
+  return out
+}
+
+// A plugin: an electrical plug with two pins pointing at its socket and a
+// cable trailing away along the floor. Parts are drawn back to front.
+function plugPrims(b: Block): Prim[] {
+  const p = b.plug!
+  const len = Math.hypot(p.dx, p.dy)
+  const ux = -p.dx / len // pointing away from the kernel
+  const uy = -p.dy / len
+  const tx = -uy
+  const ty = ux
+  const cx = b.x + b.w / 2
+  const cy = b.y + b.d / 2
+  const bodyLen = 0.95
+  const bodyH = 0.62
+  const z = SOCKET_Z - bodyH / 2
+  // Pins leave the body's front face (toward the kernel).
+  const fx = cx - ux * bodyLen / 2
+  const fy = cy - uy * bodyLen / 2
+  const pins: Prim[] = [-1, 1].map((side) => ({
+    el: 'path' as const,
+    cls: 'pin',
+    d: line(
+      iso(fx + tx * 0.15 * side, fy + ty * 0.15 * side, SOCKET_Z),
+      iso(fx + tx * 0.15 * side - ux * 0.5, fy + ty * 0.15 * side - uy * 0.5, SOCKET_Z),
+    ),
+  }))
+  // The cable leaves the back, drops to the floor and runs outward.
+  const bx = cx + ux * bodyLen / 2
+  const by = cy + uy * bodyLen / 2
+  const [c0x, c0y] = iso(bx, by, SOCKET_Z)
+  const [c1x, c1y] = iso(bx + ux * 0.7, by + uy * 0.7, 0.05)
+  const [c2x, c2y] = iso(bx + ux * 1.9, by + uy * 1.9, 0.03)
+  const cable: Prim = {
+    el: 'path',
+    cls: 'cable',
+    d: `M${f1(c0x)},${f1(c0y)} Q${f1(c1x)},${f1(c0y)} ${f1(c1x)},${f1(c1y)} T${f1(c2x)},${f1(c2y)}`,
+  }
+  // The strain relief: a short, narrower collar where the cable meets the body.
+  const collar = orientedBox(cx + ux * (bodyLen / 2 + 0.12), cy + uy * (bodyLen / 2 + 0.12), ux, uy, 0.24, 0.42, SOCKET_Z - 0.17, 0.34, b.tone)
+  const body = orientedBox(cx, cy, ux, uy, bodyLen, b.w * 0.62, z, bodyH, b.tone)
+  // Toward the viewer means x + y increasing on the floor.
+  const pinsInFront = -ux - uy > 0
+  const cableInFront = ux + uy > 0
+  return [
+    ...(cableInFront ? [] : [cable, ...collar]),
+    ...(pinsInFront ? [] : pins),
+    ...body,
+    ...(pinsInFront ? pins : []),
+    ...(cableInFront ? [...collar, cable] : []),
+  ]
+}
+
+// A revolving door: a floor disc, a glass drum, four wings that turn, and a
+// canopy on top. The wings are four-fold symmetric, so animating a quarter
+// turn and looping it looks like continuous rotation.
+function doorPrims(b: Block): Prim[] {
+  const z = b.z ?? 0
+  const cx = b.x + b.w / 2
+  const cy = b.y + b.d / 2
+  const r = Math.min(b.w, b.d) / 2
+  const h = b.h - 0.3
+  const out: Prim[] = []
+  // Floor disc.
+  out.push(...cylPrims(cx, cy, r + 0.15, z, 0.08, 'node'))
+  // The glass drum, behind the wings.
+  out.push(...cylPrims(cx, cy, r, z + 0.08, h, 'glass').slice(0, 1))
+  const wing = (a: number): string => {
+    const ex = cx + Math.cos(a) * r * 0.96
+    const ey = cy + Math.sin(a) * r * 0.96
+    return pts([iso(cx, cy, z + 0.08), iso(ex, ey, z + 0.08), iso(ex, ey, z + 0.08 + h), iso(cx, cy, z + 0.08 + h)])
+  }
+  const steps = 24
+  for (let k = 0; k < 4; k++) {
+    const base = (k * Math.PI) / 2 + Math.PI / 8
+    const values: string[] = []
+    for (let s = 0; s <= steps; s++) values.push(wing(base + (s / steps) * (Math.PI / 2)))
+    out.push({ el: 'polygon', cls: 'wing', points: values[0], anim: { values: values.join(';'), dur: 3.2 } })
+  }
+  // Central post.
+  out.push({ el: 'path', cls: 'post', d: line(iso(cx, cy, z + 0.08), iso(cx, cy, z + 0.08 + h)) })
+  // Front edge of the glass, drawn over the wings.
+  const [sx, base] = iso(cx, cy, z + 0.08)
+  const rx = r * U * RX
+  const ry = r * U * RY
+  out.push({ el: 'path', cls: 'glass-edge', d: `M${f1(sx - rx)},${f1(base)} A${f1(rx)},${f1(ry)} 0 0 0 ${f1(sx + rx)},${f1(base)} M${f1(sx - rx)},${f1(base - h * U)} L${f1(sx - rx)},${f1(base)} M${f1(sx + rx)},${f1(base - h * U)} L${f1(sx + rx)},${f1(base)}` })
+  // Canopy.
+  out.push(...cylPrims(cx, cy, r + 0.15, z + 0.08 + h, 0.22, b.tone))
+  return out
+}
+
+// --- Scenes ----------------------------------------------------------------
+// Flow runs along +x (down and to the right on screen); rows sit along y.
+
+const centre = (b: Block): [number, number] => [b.x + b.w / 2, b.y + b.d / 2]
+
+// Unplugged, a plug rests PULL units out from its socket; plugging in pushes
+// it straight home so its pins slide into the holes.
+const PULL = 1.4
+const HUB_R = 2.1
+
+function kernelScene(): Scene {
+  const core: Block = {
+    shape: 'hub', x: 6 - HUB_R, y: 6 - HUB_R, w: HUB_R * 2, d: HUB_R * 2, h: 1.5, tone: 'core',
+    label: 'Kernel', sockets: [],
+  }
+  const names = ['Reports', 'Notify', 'Audit', 'Client A', 'Inventory', 'Billing']
+  const blocks: Block[] = [core]
+  names.forEach((label, i) => {
+    // Offset so no plug points straight at the viewer, where it would hide its socket.
+    const a = (i / names.length) * Math.PI * 2 - Math.PI * 0.75 + Math.PI / 6
+    const ux = Math.cos(a)
+    const uy = Math.sin(a)
+    // Docked, the pins (0.5 long) reach the wall from the body's front face.
+    const plugged = HUB_R + 0.5 + 0.95 / 2
+    const out = plugged + PULL
+    const delay = i * 1.1
+    blocks.push({
+      shape: 'plug', x: 6 + ux * out - 0.6, y: 6 + uy * out - 0.6, w: 1.2, d: 1.2, h: SOCKET_Z + 0.31,
+      tone: 'accent', label,
+      plug: { dx: -ux * PULL, dy: -uy * PULL, delay },
+    })
+    core.sockets!.push({ a, delay })
+  })
+  return {
+    label: 'A round kernel with a socket for each plugin; six plugins, drawn as electrical plugs, take turns plugging in and unplugging',
+    blocks,
+    links: [],
+    noPackets: true,
+  }
+}
+
+function row(i: number, x: number, shape: Shape, label: string, tone: Tone, extra: Partial<Block> = {}): Block {
+  const tall: Partial<Record<Shape, number>> = { monitor: 1.55, phone: 1.25, person: 2.1 }
+  return { shape, x, y: i * 3, w: 1.8, d: 1.8, h: tall[shape] ?? 0.8, tone, label, ...extra }
+}
+
+// Left items -> middle -> right items. With `converge`, every track meets
+// at the middle's centre (a single door) instead of running straight across.
+function throughScene(left: Block[], middle: Block, right: Block[], label: string, converge = false): Scene {
+  const [mx, my] = centre(middle)
+  const links: Link[] = []
+  left.forEach((b, i) => {
+    const [cx, cy] = centre(b)
+    links.push({ from: [cx, cy], to: [mx, converge ? my : cy], delay: i * 0.7 })
+  })
+  right.forEach((b, i) => {
+    const [cx, cy] = centre(b)
+    links.push({ from: [mx, converge ? my : cy], to: [cx, cy], delay: 1.2 + i * 0.7 })
+  })
+  return { label, blocks: [...left, middle, ...right], links }
+}
+
+function gatewayScene(): Scene {
+  return throughScene(
+    [
+      row(0, 0, 'monitor', 'Web', 'node'),
+      row(1, 0, 'phone', 'Mobile', 'node', { y: 3.1, d: 1.2, h: 1.6 }),
+      row(2, 0, 'box', 'Partner API', 'node', { h: 1.1, layers: 3 }),
+    ],
+    {
+      shape: 'door', x: 5.2, y: 1.9, w: 4, d: 4, h: 2.6, tone: 'core',
+      label: 'Gateway',
+    },
+    [row(0, 11.4, 'box', 'Orders', 'accent'), row(1, 11.4, 'box', 'Users', 'accent'), row(2, 11.4, 'box', 'Payments', 'accent')],
+    'Web, mobile and partner clients all pass through one gateway, drawn as a revolving door, to three services',
+    true,
+  )
+}
+
+function iamScene(): Scene {
+  return throughScene(
+    [row(1, 0, 'person', 'Employee', 'accent', { sub: 'one login' })],
+    {
+      shape: 'box', x: 5.4, y: -0.4, w: 2.6, d: 8.6, h: 1.6, tone: 'core',
+      label: 'Identity', sub: 'SSO · roles · tokens',
+    },
+    [row(0, 11.4, 'box', 'HR', 'accent'), row(1, 11.4, 'box', 'Finance', 'accent'), row(2, 11.4, 'box', 'Operations', 'accent')],
+    'An employee signs in once through the identity service, which issues tokens to three applications',
+  )
+}
+
+function multidbScene(): Scene {
+  return throughScene(
+    ['a.app.io', 'b.app.io', 'c.app.io'].map((l, i) => row(i, 0, 'monitor', l, 'node')),
+    {
+      shape: 'box', x: 5.4, y: -0.4, w: 2.6, d: 8.6, h: 1.4, tone: 'core',
+      label: 'Tenant router', sub: 'resolve · catalog · pool',
+    },
+    ['Tenant A', 'Tenant B', 'Tenant C'].map((l, i) => row(i, 11.4, 'cyl', l, 'accent', { h: 1.3, layers: 3 })),
+    'Requests from three tenants pass through one tenant router, which connects each to its own database',
+  )
+}
+
+const scene = computed<Scene>(() => {
+  switch (props.kind) {
+    case 'kernel': return kernelScene()
+    case 'gateway': return gatewayScene()
+    case 'iam': return iamScene()
+    default: return multidbScene()
+  }
+})
+
+// --- Plug and unplug -------------------------------------------------------
+// Each plugin rides in, stays docked while its socket glows, then pulls out
+// and rests. Plugins are staggered so one is always on the move.
+const PLUG_DUR = 6.6
+const PLUG_TIMES = '0;0.14;0.55;0.69;1'
+const PLUG_SPLINES = '0.5 0 0.2 1;0 0 1 1;0.5 0 0.5 1;0 0 1 1'
+
+function plugValues(p: Block['plug']) {
+  if (!p) return ''
+  const [sx, sy] = iso(p.dx, p.dy)
+  return `0,0;${f1(sx)},${f1(sy)};${f1(sx)},${f1(sy)};0,0;0,0`
+}
+
+// --- Drawing order ---------------------------------------------------------
+const drawn = computed(() =>
+  scene.value.blocks
+    .map((b, i) => ({
+      key: `b${i}`,
+      prims: shapePrims(b),
+      plug: b.plug ? { values: plugValues(b.plug), delay: b.plug.delay } : undefined,
+      // Painter's order: further back (smaller x + y) first. Plugins sort by
+      // their docked position so they stay in front of or behind the kernel.
+      depth: b.x + b.w / 2 + b.y + b.d / 2 + (b.plug ? b.plug.dx + b.plug.dy : 0),
+    }))
+    .sort((a, b) => a.depth - b.depth),
+)
+
+const labels = computed(() =>
+  scene.value.blocks
+    .filter((b) => b.label)
+    .map((b, i) => {
+      const [x, y] = iso(b.x + b.w / 2, b.y + b.d / 2, (b.z ?? 0) + b.h)
+      const core = b.tone === 'core'
+      const lift = b.shape === 'cyl' ? Math.min(b.w, b.d) * U * 0.35 : 0
+      return {
+        key: `l${i}`,
+        x,
+        // Core labels sit in a tag centred on the block's top; the rest float above.
+        y: core ? y + (b.sub ? 14 : 6) : y - 10 - lift,
+        // Rough tag width from character counts (bold sans, then mono).
+        tagW: Math.max(b.label!.length * 8.4, (b.sub?.length ?? 0) * 5.9) + 20,
+        text: b.label!,
+        sub: b.sub,
+        core,
+        plug: b.plug ? { values: plugValues(b.plug), delay: b.plug.delay } : undefined,
+      }
+    }),
+)
+
+const links = computed(() =>
+  scene.value.links.map((l, i) => {
+    const a = iso(l.from[0], l.from[1], 0.02)
+    const b = iso(l.to[0], l.to[1], 0.02)
+    return { key: `k${i}`, d: line(a, b), delay: l.delay }
+  }),
+)
+
+// A small cube, centred on its base, that rides along the tracks.
+const packet = boxPrims(-0.16, -0.16, 0.05, 0.32, 0.32, 0.32, 'packet')
+const showPackets = computed(() => !scene.value.noPackets)
+
+// The floor: a thin slab under everything, with a faint grid on top.
+const floor = computed(() => {
+  const bs = scene.value.blocks
+  const minX = Math.floor(Math.min(...bs.map((b) => b.x))) - 1
+  const minY = Math.floor(Math.min(...bs.map((b) => b.y))) - 1
+  const maxX = Math.ceil(Math.max(...bs.map((b) => b.x + b.w))) + 1
+  const maxY = Math.ceil(Math.max(...bs.map((b) => b.y + b.d))) + 1
+  const faces = boxPrims(minX, minY, -0.35, maxX - minX, maxY - minY, 0.35, 'floor')
+  const grid: string[] = []
+  for (let x = minX + 1; x < maxX; x++) grid.push(line(iso(x, minY), iso(x, maxY)))
+  for (let y = minY + 1; y < maxY; y++) grid.push(line(iso(minX, y), iso(maxX, y)))
+  // Fit the view to everything drawn: the floor, each block's top and the labels.
+  const points: P[] = [iso(minX, minY), iso(maxX, minY), iso(minX, maxY), iso(maxX, maxY, -0.35)]
+  for (const b of bs) {
+    const t = (b.z ?? 0) + b.h
+    points.push(iso(b.x, b.y, t), iso(b.x + b.w, b.y, t), iso(b.x, b.y + b.d, t))
+  }
+  for (const l of labels.value) {
+    const half = l.core ? l.tagW / 2 : 40
+    points.push([l.x - half, l.y - 32], [l.x + half, l.y - 32])
+  }
+  const left = Math.min(...points.map((c) => c[0])) - 8
+  const right = Math.max(...points.map((c) => c[0])) + 8
+  const top = Math.min(...points.map((c) => c[1])) - 10
+  const bottom = Math.max(...points.map((c) => c[1])) + 8
+  return {
+    faces,
+    grid: grid.join(''),
+    viewBox: `${left.toFixed(0)} ${top.toFixed(0)} ${(right - left).toFixed(0)} ${(bottom - top).toFixed(0)}`,
+  }
+})
 </script>
 
 <template>
   <figure class="diagram" :class="{ 'diagram--large': large }">
-    <!-- Kernel with plugins -->
-    <svg
-      v-if="kind === 'kernel'"
-      viewBox="0 0 480 260"
-      role="img"
-      aria-label="A kernel in the centre with six plugins connected to it"
-    >
-      <g class="diagram__lines">
-        <line
-          v-for="p in plugins"
-          :key="p.label"
-          :x1="240"
-          :y1="130"
-          :x2="p.x"
-          :y2="p.y"
-        />
+    <svg :viewBox="floor.viewBox" role="img" :aria-label="scene.label">
+      <g class="iso-floor">
+        <polygon v-for="(f, i) in floor.faces" :key="i" :class="f.cls" :points="f.points" />
+        <path class="iso-grid" :d="floor.grid" />
       </g>
-      <g class="diagram__pulses">
-        <line
-          v-for="(p, i) in plugins"
-          :key="p.label"
-          :x1="240"
-          :y1="130"
-          :x2="p.x"
-          :y2="p.y"
-          :style="{ animationDelay: `${i * 0.45}s` }"
-        />
-      </g>
-      <g v-for="p in plugins" :key="p.label">
-        <rect class="diagram__node" :x="p.x - 46" :y="p.y - 15" width="92" height="30" rx="8" />
-        <text class="diagram__label" :x="p.x" :y="p.y + 4">{{ p.label }}</text>
-      </g>
-      <rect class="diagram__core" x="166" y="96" width="148" height="68" rx="12" />
-      <text class="diagram__core-label" x="240" y="126">Kernel</text>
-      <text class="diagram__core-sub" x="240" y="145">config · events · db</text>
-    </svg>
 
-    <!-- Clients, gateway, services -->
-    <svg
-      v-else-if="kind === 'gateway'"
-      viewBox="0 0 480 260"
-      role="img"
-      aria-label="Web, mobile and partner clients pass through one gateway to three services"
-    >
-      <g class="diagram__lines">
-        <line v-for="(_, i) in clients" :key="`c${i}`" x1="108" :y1="58 + i * 72" x2="170" y2="130" />
-        <line v-for="(_, i) in services" :key="`s${i}`" x1="310" y1="130" x2="372" :y2="58 + i * 72" />
+      <g class="iso-tracks">
+        <path v-for="l in links" :key="l.key" :d="l.d" />
       </g>
-      <g class="diagram__pulses">
-        <line
-          v-for="(_, i) in clients"
-          :key="`cp${i}`"
-          x1="108"
-          :y1="58 + i * 72"
-          x2="170"
-          y2="130"
-          :style="{ animationDelay: `${i * 0.5}s` }"
-        />
-        <line
-          v-for="(_, i) in services"
-          :key="`sp${i}`"
-          x1="310"
-          y1="130"
-          x2="372"
-          :y2="58 + i * 72"
-          :style="{ animationDelay: `${0.9 + i * 0.5}s` }"
-        />
-      </g>
-      <g v-for="(c, i) in clients" :key="c">
-        <rect class="diagram__node" x="12" :y="43 + i * 72" width="96" height="30" rx="8" />
-        <text class="diagram__label" x="60" :y="62 + i * 72">{{ c }}</text>
-      </g>
-      <rect class="diagram__core" x="170" y="40" width="140" height="180" rx="12" />
-      <text class="diagram__core-label" x="240" y="70">Gateway</text>
-      <g v-for="(m, i) in ['Auth', 'Rate limit', 'Request ID', 'Logging']" :key="m">
-        <rect class="diagram__chip" x="186" :y="88 + i * 31" width="108" height="23" rx="6" />
-        <text class="diagram__chip-label" x="240" :y="103 + i * 31">{{ m }}</text>
-      </g>
-      <g v-for="(s, i) in services" :key="s">
-        <rect class="diagram__node" x="372" :y="43 + i * 72" width="96" height="30" rx="8" />
-        <text class="diagram__label" x="420" :y="62 + i * 72">{{ s }}</text>
-      </g>
-    </svg>
 
-    <!-- Tenants, tenant router, one database per tenant -->
-    <svg
-      v-else-if="kind === 'multidb'"
-      viewBox="0 0 480 260"
-      role="img"
-      aria-label="Requests from three tenants pass through one tenant router, which connects each to its own database"
-    >
-      <g class="diagram__lines">
-        <line v-for="(_, i) in tenants" :key="`t${i}`" x1="108" :y1="58 + i * 72" x2="170" :y2="58 + i * 72" />
-        <line v-for="(_, i) in tenants" :key="`d${i}`" x1="310" :y1="58 + i * 72" x2="380" :y2="58 + i * 72" />
+      <!-- Packets ride the tracks under the blocks, so they seem to leave one
+           block and slide into the next. Each starts hidden until it begins. -->
+      <g v-if="showPackets && !reduce" class="iso-packets">
+        <g v-for="l in links" :key="`p${l.key}`" opacity="0">
+          <polygon v-for="(f, i) in packet" :key="i" :class="f.cls" :points="f.points" />
+          <animateMotion :path="l.d" dur="2.6s" :begin="`${l.delay}s`" repeatCount="indefinite"
+            calcMode="spline" keyTimes="0;1" keySplines="0.45 0 0.55 1" />
+          <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.15;0.85;1" dur="2.6s"
+            :begin="`${l.delay}s`" repeatCount="indefinite" />
+        </g>
       </g>
-      <g class="diagram__pulses">
-        <line
-          v-for="(_, i) in tenants"
-          :key="`tp${i}`"
-          x1="108"
-          :y1="58 + i * 72"
-          x2="170"
-          :y2="58 + i * 72"
-          :style="{ animationDelay: `${i * 0.6}s` }"
-        />
-        <line
-          v-for="(_, i) in tenants"
-          :key="`dp${i}`"
-          x1="310"
-          :y1="58 + i * 72"
-          x2="380"
-          :y2="58 + i * 72"
-          :style="{ animationDelay: `${0.8 + i * 0.6}s` }"
-        />
-      </g>
-      <g v-for="(t, i) in tenants" :key="t">
-        <rect class="diagram__node" x="12" :y="43 + i * 72" width="96" height="30" rx="8" />
-        <text class="diagram__label diagram__label--mono" x="60" :y="62 + i * 72">
-          {{ t.toLowerCase() }}.app.io
-        </text>
-      </g>
-      <rect class="diagram__core" x="170" y="40" width="140" height="180" rx="12" />
-      <text class="diagram__core-label" x="240" y="70">Tenant router</text>
-      <g v-for="(m, i) in ['Resolve tenant', 'Catalog lookup', 'Connection pool', 'Migrations']" :key="m">
-        <rect class="diagram__chip" x="186" :y="88 + i * 31" width="108" height="23" rx="6" />
-        <text class="diagram__chip-label" x="240" :y="103 + i * 31">{{ m }}</text>
-      </g>
-      <g v-for="(t, i) in tenants" :key="`db${t}`">
-        <path
-          class="diagram__node"
-          :d="`M380 ${44 + i * 72} v28 a44 7 0 0 0 88 0 v-28`"
-        />
-        <ellipse class="diagram__node" cx="424" :cy="44 + i * 72" rx="44" ry="7" />
-        <text class="diagram__label" x="424" :y="69 + i * 72">Tenant {{ t }}</text>
-      </g>
-    </svg>
 
-    <!-- Users, identity service, applications -->
-    <svg
-      v-else
-      viewBox="0 0 480 260"
-      role="img"
-      aria-label="Employees sign in once through the identity service, which issues tokens to three applications"
-    >
-      <g class="diagram__lines">
-        <line x1="108" y1="130" x2="170" y2="130" />
-        <line v-for="(_, i) in apps" :key="`a${i}`" x1="310" y1="130" x2="372" :y2="58 + i * 72" />
+      <g v-for="item in drawn" :key="item.key">
+        <animateTransform v-if="item.plug && !reduce" attributeName="transform" type="translate"
+          :values="item.plug.values" :keyTimes="PLUG_TIMES" calcMode="spline" :keySplines="PLUG_SPLINES"
+          :dur="`${PLUG_DUR}s`" :begin="`${item.plug.delay}s`" repeatCount="indefinite" />
+        <template v-for="(p, i) in item.prims" :key="i">
+          <template v-if="p.el === 'polygon' && p.glow !== undefined">
+            <polygon v-if="!reduce" :class="p.cls" :points="p.points" opacity="0">
+              <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.13;0.15;0.54;0.56;1"
+                :dur="`${PLUG_DUR}s`" :begin="`${p.glow}s`" repeatCount="indefinite" />
+            </polygon>
+          </template>
+          <polygon v-else-if="p.el === 'polygon'" :class="p.cls" :points="p.points">
+            <animate v-if="p.anim && !reduce" attributeName="points" :values="p.anim.values"
+              :dur="`${p.anim.dur}s`" repeatCount="indefinite" />
+          </polygon>
+          <path v-else-if="p.el === 'path'" :class="p.cls" :d="p.d" />
+          <ellipse v-else-if="p.el === 'ellipse'" :class="p.cls" :cx="p.cx" :cy="p.cy" :rx="p.rx" :ry="p.ry" />
+          <circle v-else :class="p.cls" :cx="p.cx" :cy="p.cy" :r="p.r" />
+        </template>
       </g>
-      <g class="diagram__pulses">
-        <line x1="108" y1="130" x2="170" y2="130" />
-        <line
-          v-for="(_, i) in apps"
-          :key="`ap${i}`"
-          x1="310"
-          y1="130"
-          x2="372"
-          :y2="58 + i * 72"
-          :style="{ animationDelay: `${0.7 + i * 0.5}s` }"
+
+      <g
+        v-for="l in labels"
+        :key="l.key"
+        class="iso-label"
+        :class="{ 'iso-label--core': l.core }"
+      >
+        <animateTransform v-if="l.plug && !reduce" attributeName="transform" type="translate"
+          :values="l.plug.values" :keyTimes="PLUG_TIMES" calcMode="spline" :keySplines="PLUG_SPLINES"
+          :dur="`${PLUG_DUR}s`" :begin="`${l.plug.delay}s`" repeatCount="indefinite" />
+        <rect
+          v-if="l.core"
+          class="iso-tag"
+          :x="l.x - l.tagW / 2"
+          :y="l.y - (l.sub ? 30 : 18)"
+          :width="l.tagW"
+          :height="l.sub ? 38 : 24"
+          rx="7"
         />
-      </g>
-      <rect class="diagram__node" x="12" y="108" width="96" height="44" rx="8" />
-      <text class="diagram__label" x="60" y="127">Employee</text>
-      <text class="diagram__sub" x="60" y="142">one login</text>
-      <rect class="diagram__core" x="170" y="40" width="140" height="180" rx="12" />
-      <text class="diagram__core-label" x="240" y="70">Identity</text>
-      <g v-for="(m, i) in ['Sign-in (SSO)', 'Roles', 'Permissions', 'Signed tokens']" :key="m">
-        <rect class="diagram__chip" x="186" :y="88 + i * 31" width="108" height="23" rx="6" />
-        <text class="diagram__chip-label" x="240" :y="103 + i * 31">{{ m }}</text>
-      </g>
-      <g v-for="(a, i) in apps" :key="a">
-        <rect class="diagram__node" x="372" :y="43 + i * 72" width="96" height="30" rx="8" />
-        <text class="diagram__label" x="420" :y="62 + i * 72">{{ a }}</text>
+        <text :x="l.x" :y="l.sub ? l.y - 12 : l.y">{{ l.text }}</text>
+        <text v-if="l.sub" class="iso-sub" :x="l.x" :y="l.y">{{ l.sub }}</text>
       </g>
     </svg>
   </figure>
@@ -206,7 +638,7 @@ const tenants = ['A', 'B', 'C']
 <style scoped>
 .diagram {
   margin: 0;
-  padding: 14px;
+  padding: 10px;
   border-radius: var(--radius);
   border: 1px solid var(--border);
   background: radial-gradient(120% 120% at 50% 0%, var(--hero-glow-1), transparent 65%),
@@ -227,95 +659,177 @@ svg {
   width: 100%;
   height: auto;
   font-family: var(--font);
+  overflow: visible;
 }
 
-.diagram__lines line {
+polygon,
+path,
+ellipse {
+  stroke-linejoin: round;
+}
+
+/* Faces: the top catches the light, the two sides step darker. */
+.t-node {
   stroke: var(--border-strong);
-  stroke-width: 1.5;
+  stroke-width: 0.75;
+}
+.f-top.t-node { fill: var(--surface); }
+.f-left.t-node { fill: color-mix(in srgb, var(--surface) 84%, var(--twilight-indigo)); }
+.f-right.t-node { fill: color-mix(in srgb, var(--surface) 72%, var(--twilight-indigo)); }
+
+.t-accent {
+  stroke: color-mix(in srgb, var(--frosted-blue) 60%, var(--twilight-indigo));
+  stroke-width: 0.75;
+}
+.f-top.t-accent { fill: color-mix(in srgb, var(--frosted-blue) 55%, var(--surface)); }
+.f-left.t-accent { fill: color-mix(in srgb, var(--frosted-blue) 70%, var(--twilight-indigo) 12%); }
+.f-right.t-accent { fill: color-mix(in srgb, var(--frosted-blue) 55%, var(--twilight-indigo) 30%); }
+
+.t-core {
+  stroke: #1a4f8a;
+  stroke-width: 0.75;
+}
+.f-top.t-core { fill: #3f88d6; }
+.f-left.t-core { fill: var(--sapphire-sky); }
+.f-right.t-core { fill: #1f5a9c; }
+
+.t-packet { stroke: none; }
+.f-top.t-packet { fill: var(--light-green); }
+.f-left.t-packet { fill: #79cf63; }
+.f-right.t-packet { fill: #5cad48; }
+
+.t-floor { stroke: var(--border); stroke-width: 0.75; }
+.f-top.t-floor { fill: color-mix(in srgb, var(--surface) 60%, transparent); }
+.f-left.t-floor { fill: color-mix(in srgb, var(--surface-2) 70%, var(--twilight-indigo) 10%); }
+.f-right.t-floor { fill: color-mix(in srgb, var(--surface-2) 60%, var(--twilight-indigo) 18%); }
+
+.iso-grid {
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 0.6;
 }
 
-.diagram__pulses line {
+.iso-tracks path {
+  fill: none;
   stroke: var(--accent);
-  stroke-width: 2;
+  stroke-opacity: 0.45;
+  stroke-width: 1.6;
+  stroke-dasharray: 3 4;
   stroke-linecap: round;
-  stroke-dasharray: 10 400;
-  stroke-dashoffset: 10;
-  opacity: 0;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .diagram__pulses line {
-    animation: pulse 3s linear infinite;
-  }
-}
-
-@keyframes pulse {
-  0% {
-    stroke-dashoffset: 10;
-    opacity: 0;
-  }
-  10% {
-    opacity: 1;
-  }
-  60% {
-    opacity: 1;
-  }
-  75%,
-  100% {
-    stroke-dashoffset: -190;
-    opacity: 0;
-  }
-}
-
-.diagram__node {
-  fill: var(--surface);
-  stroke: var(--border-strong);
-}
-
-.diagram__core {
-  fill: var(--action);
-}
-
-.diagram__chip {
-  fill: rgba(255, 255, 255, 0.16);
-}
-
-text {
+.iso-label text {
   text-anchor: middle;
-}
-
-.diagram__label {
   fill: var(--text);
   font-size: 12px;
   font-weight: 600;
+  paint-order: stroke;
+  stroke: var(--surface-2);
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
 }
 
-.diagram__label--mono {
+.iso-label .iso-sub {
+  fill: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 9.5px;
   font-weight: 500;
 }
 
-.diagram__sub {
-  fill: var(--text-muted);
-  font-size: 10px;
+.iso-tag {
+  fill: var(--twilight-indigo);
+  stroke: rgba(255, 255, 255, 0.18);
+  stroke-width: 1;
+  filter: drop-shadow(0 4px 8px rgba(24, 48, 89, 0.25));
 }
 
-.diagram__core-label {
+.iso-label--core text {
   fill: #fff;
-  font-size: 15px;
+  stroke: none;
+  font-size: 14px;
   font-weight: 700;
 }
 
-.diagram__core-sub {
-  fill: rgba(255, 255, 255, 0.85);
-  font-size: 10px;
-  font-family: var(--font-mono);
+.iso-label--core .iso-sub {
+  fill: rgba(255, 255, 255, 0.88);
+  font-weight: 500;
 }
 
-.diagram__chip-label {
+/* Devices */
+.screen {
+  fill: color-mix(in srgb, var(--sapphire-sky) 75%, var(--twilight-indigo));
+}
+.screen-ui {
+  fill: var(--frosted-blue);
+  opacity: 0.8;
+}
+.notch {
+  fill: var(--twilight-indigo);
+}
+.led {
+  fill: var(--light-green);
+}
+
+/* Person */
+.head.t-accent {
+  fill: color-mix(in srgb, var(--frosted-blue) 60%, var(--surface));
+  stroke: color-mix(in srgb, var(--frosted-blue) 60%, var(--twilight-indigo));
+  stroke-width: 0.75;
+}
+.head-shine {
   fill: #fff;
-  font-size: 11px;
-  font-weight: 500;
+  opacity: 0.55;
+}
+
+/* Revolving door */
+.f-left.t-glass {
+  fill: color-mix(in srgb, var(--frosted-blue) 22%, transparent);
+  stroke: color-mix(in srgb, var(--frosted-blue) 70%, var(--twilight-indigo));
+  stroke-width: 0.75;
+}
+.wing {
+  fill: color-mix(in srgb, var(--frosted-blue) 55%, transparent);
+  stroke: var(--sapphire-sky);
+  stroke-width: 1.2;
+}
+.post {
+  stroke: var(--twilight-indigo);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+.glass-edge {
+  fill: none;
+  stroke: color-mix(in srgb, var(--frosted-blue) 80%, var(--twilight-indigo));
+  stroke-width: 1.2;
+}
+
+/* Kernel plugs and sockets */
+.pin {
+  stroke: #c9a227;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+}
+.cable {
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 3;
+  stroke-linecap: round;
+  opacity: 0.8;
+}
+.hole {
+  stroke: #0b1a30;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+
+.socket {
+  fill: #eef4f9;
+  stroke: var(--twilight-indigo);
+  stroke-width: 0.8;
+}
+.socket-glow {
+  fill: var(--light-green);
+  stroke: none;
+  filter: drop-shadow(0 0 5px var(--light-green));
 }
 </style>

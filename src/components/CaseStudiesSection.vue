@@ -5,7 +5,7 @@ import CaseDiagram from './CaseDiagram.vue'
 
 // A 3D carousel: the active case study faces the reader, its neighbours turn
 // away on either side, and the rest wait behind. Arrows, dots, the keyboard
-// and a swipe all move it; clicking a side card brings that card forward.
+// and a click-and-drag or swipe all move it; clicking a side card brings that card forward.
 const count = caseStudies.length
 const active = ref(0)
 
@@ -15,10 +15,16 @@ function go(i: number) {
 const next = () => go(active.value + 1)
 const prev = () => go(active.value - 1)
 
-// Shortest signed distance from the active card, so the ring wraps: with
-// four cards the one opposite the active card sits straight behind it.
+// How far the cards are being dragged, in cards: 0.5 means half a card
+// toward the next one. It stays 0 unless a drag is in progress.
+const drag = ref(0)
+const dragging = ref(false)
+
+// Signed distance from the front position, so the ring wraps: with four
+// cards the one opposite the active card sits straight behind it. While
+// dragging the distance is fractional and the cards follow the pointer.
 function offsetOf(i: number) {
-  let d = i - active.value
+  let d = i - active.value - drag.value
   if (d > count / 2) d -= count
   if (d < -count / 2) d += count
   return d
@@ -28,16 +34,20 @@ const cards = computed(() =>
   caseStudies.map((study, i) => {
     const offset = offsetOf(i)
     const abs = Math.abs(offset)
+    const rounded = Math.round(abs)
+    // Full opacity in front, 0.55 beside it, fading out on the way behind.
+    const opacity = abs <= 1 ? 1 - 0.45 * abs : Math.max(0, 0.55 * (2 - abs))
     return {
       study,
       i,
       offset,
-      isActive: offset === 0,
-      isVisible: abs <= 1,
+      isActive: i === active.value,
+      isVisible: rounded <= 1,
       style: {
         '--offset': offset,
         '--abs': abs,
-        zIndex: count - abs,
+        opacity,
+        zIndex: Math.round((count - abs) * 10),
       },
     }
   }),
@@ -55,23 +65,54 @@ function onKey(e: KeyboardEvent) {
   }
 }
 
-// Swipe on touch and pen. A mouse drag is left alone so text stays selectable.
+// Click and drag (or swipe) sideways to turn the carousel. The cards follow
+// the pointer; on release it settles on the nearest card, or moves one card
+// for a short, deliberate flick. A press that never moves stays a click.
+const stage = ref<HTMLElement | null>(null)
 let startX: number | null = null
 let startY = 0
+let cardWidth = 1
+let suppressClick = false
+
 function onPointerDown(e: PointerEvent) {
-  if (e.pointerType === 'mouse') return
+  if (e.pointerType === 'mouse' && e.button !== 0) return
+  if ((e.target as HTMLElement).closest('.carousel__controls')) return
   startX = e.clientX
   startY = e.clientY
+  const front = stage.value?.querySelector<HTMLElement>('.case.is-active')
+  // One card step moves a card by --shift of its width; use roughly that.
+  cardWidth = (front?.offsetWidth ?? 500) * 0.6
 }
-function onPointerUp(e: PointerEvent) {
+
+function onPointerMove(e: PointerEvent) {
   if (startX === null) return
   const dx = e.clientX - startX
   const dy = e.clientY - startY
-  startX = null
-  if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) {
-    if (dx < 0) next()
-    else prev()
+  if (!dragging.value) {
+    if (Math.abs(dx) < 6 || Math.abs(dx) < Math.abs(dy)) return
+    dragging.value = true
+    ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
   }
+  const limit = count - 1
+  drag.value = Math.max(-limit, Math.min(limit, -dx / cardWidth))
+}
+
+function endDrag() {
+  startX = null
+  if (!dragging.value) return
+  let steps = Math.round(drag.value)
+  if (steps === 0 && Math.abs(drag.value) > 0.15) steps = Math.sign(drag.value)
+  dragging.value = false
+  drag.value = 0
+  go(active.value + steps)
+  suppressClick = true // the click that ends a drag must not open a card
+}
+
+function onClickCapture(e: MouseEvent) {
+  if (!suppressClick) return
+  suppressClick = false
+  e.preventDefault()
+  e.stopPropagation()
 }
 </script>
 
@@ -90,11 +131,15 @@ function onPointerUp(e: PointerEvent) {
       aria-roledescription="carousel"
       aria-label="Case studies"
       @keydown="onKey"
+      :class="{ 'is-dragging': dragging }"
       @pointerdown="onPointerDown"
-      @pointerup="onPointerUp"
-      @pointercancel="startX = null"
+      @pointermove="onPointerMove"
+      @pointerup="endDrag"
+      @pointercancel="endDrag"
+      @click.capture="onClickCapture"
+      @dragstart.prevent
     >
-      <div class="carousel__stage">
+      <div ref="stage" class="carousel__stage">
         <article
           v-for="c in cards"
           :key="c.study.slug"
@@ -176,6 +221,22 @@ function onPointerUp(e: PointerEvent) {
   overflow-x: clip;
   padding: 12px 0 4px;
   touch-action: pan-y;
+  cursor: grab;
+}
+
+.carousel.is-dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+
+/* The cards follow the pointer exactly while dragged, then ease into place. */
+.carousel.is-dragging .case {
+  transition: none;
+}
+
+.carousel.is-dragging .case,
+.carousel.is-dragging .case__link {
+  cursor: grabbing;
 }
 
 .carousel__stage {
@@ -213,17 +274,15 @@ function onPointerUp(e: PointerEvent) {
 }
 
 .case.is-side {
-  opacity: 0.55;
   filter: saturate(0.7);
   cursor: pointer;
 }
 
 .case.is-side:hover {
-  opacity: 0.8;
+  filter: saturate(0.9) brightness(1.03);
 }
 
 .case.is-back {
-  opacity: 0;
   pointer-events: none;
 }
 
@@ -231,7 +290,7 @@ function onPointerUp(e: PointerEvent) {
   pointer-events: none;
 }
 
-.case.is-active:hover,
+.carousel:not(.is-dragging) .case.is-active:hover,
 .case.is-active:focus-within {
   border-color: var(--accent);
   box-shadow: var(--shadow-lift);
