@@ -4,45 +4,252 @@ import type { CaseDiagramKind } from '../data/resume.types'
 
 // Isometric architecture scenes for the case studies, drawn in SVG with the
 // site's colour tokens so they follow the light and dark themes. Each scene
-// is a set of blocks on a floor, joined by tracks that small packets travel
-// along. Under reduced motion the packets are hidden and nothing floats.
+// sits on a gridded floor: devices and people on one side, the system in the
+// middle, and small packets travelling along the tracks between them. Under
+// reduced motion nothing moves; the scene is drawn at rest.
 const props = withDefaults(defineProps<{ kind: CaseDiagramKind; large?: boolean }>(), {
   large: false,
 })
 
+const reduce =
+  typeof window !== 'undefined' &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
 type Tone = 'core' | 'node' | 'accent'
+type Shape = 'box' | 'cyl' | 'person' | 'monitor' | 'phone' | 'door'
 
 interface Block {
-  shape: 'box' | 'cyl'
+  shape: Shape
   /** Footprint origin and size, in grid units. */
   x: number
   y: number
   w: number
   d: number
-  /** Height, and how far above the floor it starts. */
+  /** Overall height (labels sit above it), and how far above the floor it starts. */
   h: number
   z?: number
   tone: Tone
   label?: string
   sub?: string
-  /** Bob up and down; the number is the animation delay in seconds. */
-  float?: number
-  /** Draw as this many stacked layers (a gateway's middleware, a database). */
+  /** Stacked layers, for a server rack or a database. */
   layers?: number
+  /** Plug in and out: slide this far (grid units) toward `toward`, with a delay. */
+  plug?: { dx: number; dy: number; delay: number }
 }
 
 interface Link {
   from: [number, number]
   to: [number, number]
   delay: number
-  /** Packets run from `to` back to `from` as well. */
-  both?: boolean
+}
+
+interface Socket {
+  x: number
+  y: number
+  /** Direction from the socket out to its plugin, in grid units. */
+  ux: number
+  uy: number
+  delay: number
 }
 
 interface Scene {
   label: string
   blocks: Block[]
   links: Link[]
+  sockets?: Socket[]
+}
+
+// --- Projection ------------------------------------------------------------
+const U = 19 // pixels per grid unit
+const COS = Math.cos(Math.PI / 6)
+const SIN = 0.5
+
+type P = [number, number]
+function iso(x: number, y: number, z = 0): P {
+  return [(x - y) * COS * U, (x + y) * SIN * U - z * U]
+}
+const f1 = (n: number) => n.toFixed(1)
+const pts = (list: P[]) => list.map(([a, b]) => `${f1(a)},${f1(b)}`).join(' ')
+const line = (a: P, b: P) => `M${f1(a[0])},${f1(a[1])} L${f1(b[0])},${f1(b[1])}`
+
+// --- Primitives ------------------------------------------------------------
+// Every shape is drawn as a list of these, back to front.
+interface Prim {
+  el: 'polygon' | 'path' | 'ellipse' | 'circle'
+  cls: string
+  points?: string
+  d?: string
+  cx?: number
+  cy?: number
+  rx?: number
+  ry?: number
+  r?: number
+  /** Animated polygon points (SMIL), looping. */
+  anim?: { values: string; dur: number }
+}
+
+function boxPrims(x: number, y: number, z: number, w: number, d: number, h: number, tone: string, extra = ''): Prim[] {
+  const t = z + h
+  return [
+    { el: 'polygon', cls: `f-left t-${tone} ${extra}`, points: pts([iso(x, y + d, z), iso(x + w, y + d, z), iso(x + w, y + d, t), iso(x, y + d, t)]) },
+    { el: 'polygon', cls: `f-right t-${tone} ${extra}`, points: pts([iso(x + w, y, z), iso(x + w, y + d, z), iso(x + w, y + d, t), iso(x + w, y, t)]) },
+    { el: 'polygon', cls: `f-top t-${tone} ${extra}`, points: pts([iso(x, y, t), iso(x + w, y, t), iso(x + w, y + d, t), iso(x, y + d, t)]) },
+  ]
+}
+
+// An isometric circle of radius r is an ellipse sqrt(1.5) r wide, 1/sqrt(2) r tall.
+const RX = Math.SQRT2 * COS
+const RY = Math.SQRT2 * SIN
+
+function cylPrims(cx: number, cy: number, r: number, z: number, h: number, tone: string, extra = ''): Prim[] {
+  const [sx, base] = iso(cx, cy, z)
+  const rx = r * U * RX
+  const ry = r * U * RY
+  const top = base - h * U
+  return [
+    { el: 'path', cls: `f-left t-${tone} ${extra}`, d: `M${f1(sx - rx)},${f1(top)} L${f1(sx - rx)},${f1(base)} A${f1(rx)},${f1(ry)} 0 0 0 ${f1(sx + rx)},${f1(base)} L${f1(sx + rx)},${f1(top)} Z` },
+    { el: 'ellipse', cls: `f-top t-${tone} ${extra}`, cx: sx, cy: top, rx, ry },
+  ]
+}
+
+// The +x face of a thin upright slab, inset: a lit screen.
+function screenPrims(x: number, y: number, z: number, d: number, h: number, inset: number): Prim[] {
+  return [{
+    el: 'polygon',
+    cls: 'screen',
+    points: pts([iso(x, y + inset, z + inset), iso(x, y + d - inset, z + inset), iso(x, y + d - inset, z + h - inset), iso(x, y + inset, z + h - inset)]),
+  }, {
+    // A header bar and two lines of "content" on the screen.
+    el: 'polygon',
+    cls: 'screen-ui',
+    points: pts([iso(x, y + inset * 2, z + h - inset * 2.2), iso(x, y + d - inset * 2, z + h - inset * 2.2), iso(x, y + d - inset * 2, z + h - inset * 3.2), iso(x, y + inset * 2, z + h - inset * 3.2)]),
+  }]
+}
+
+function shapePrims(b: Block): Prim[] {
+  const z = b.z ?? 0
+  const cx = b.x + b.w / 2
+  const cy = b.y + b.d / 2
+  if (b.plug) {
+    // A plugin carries a plug: a short prong pointing at its socket.
+    const len = Math.hypot(b.plug.dx, b.plug.dy)
+    const ux = b.plug.dx / len
+    const uy = b.plug.dy / len
+    const tip: P = iso(cx + ux * (b.w / 2 + 0.42), cy + uy * (b.d / 2 + 0.42), z + 0.12)
+    return [
+      { el: 'path', cls: 'prong', d: line(iso(cx, cy, z + 0.12), tip) },
+      ...boxPrims(b.x, b.y, z, b.w, b.d, b.h, b.tone),
+    ]
+  }
+  switch (b.shape) {
+    case 'box': {
+      const layers = b.layers ?? 1
+      const gap = layers > 1 ? 0.1 : 0
+      const lh = (b.h - gap * (layers - 1)) / layers
+      const out: Prim[] = []
+      for (let l = 0; l < layers; l++) {
+        const lz = z + l * (lh + gap)
+        out.push(...boxPrims(b.x, b.y, lz, b.w, b.d, lh, b.tone))
+        if (layers > 1) {
+          // A status light on the front of each server unit.
+          const [lx, ly] = iso(b.x + b.w, b.y + b.d * 0.8, lz + lh / 2)
+          out.push({ el: 'circle', cls: 'led', cx: lx, cy: ly, r: 1.8 })
+        }
+      }
+      return out
+    }
+    case 'cyl': {
+      const layers = b.layers ?? 1
+      const gap = layers > 1 ? 0.12 : 0
+      const lh = (b.h - gap * (layers - 1)) / layers
+      const out: Prim[] = []
+      for (let l = 0; l < layers; l++) {
+        out.push(...cylPrims(cx, cy, Math.min(b.w, b.d) / 2, z + l * (lh + gap), lh, b.tone))
+      }
+      return out
+    }
+    case 'person': {
+      // A standing figure facing the flow: legs, torso, arms and a head.
+      // Its left and right run along y, so parts are drawn back to front.
+      const legH = 0.6
+      const torsoH = 0.72
+      const out: Prim[] = [
+        ...cylPrims(cx, cy - 0.52, 0.13, z + legH - 0.05, 0.62, b.tone), // back arm
+        ...cylPrims(cx, cy - 0.18, 0.15, z, legH, b.tone), // back leg
+        ...cylPrims(cx, cy + 0.18, 0.15, z, legH, b.tone), // front leg
+        ...cylPrims(cx, cy, 0.4, z + legH - 0.04, torsoH, b.tone), // torso
+        ...cylPrims(cx, cy + 0.52, 0.13, z + legH - 0.05, 0.62, b.tone), // front arm
+      ]
+      const headR = 0.34
+      const [hx, hy] = iso(cx, cy, z + legH + torsoH + headR * 0.95)
+      out.push({ el: 'circle', cls: `head t-${b.tone}`, cx: hx, cy: hy, r: headR * U * 1.05 })
+      out.push({ el: 'circle', cls: 'head-shine', cx: hx - headR * U * 0.35, cy: hy - headR * U * 0.35, r: headR * U * 0.3 })
+      return out
+    }
+    case 'monitor': {
+      // A desktop: foot, neck, then a thin screen facing the flow (+x).
+      const sw = 0.16
+      const sx = cx - sw / 2
+      const out: Prim[] = [
+        ...boxPrims(cx - 0.45, cy - 0.45, z, 0.9, 0.9, 0.08, b.tone),
+        ...boxPrims(cx - 0.08, cy - 0.08, z + 0.08, 0.16, 0.16, 0.45, b.tone),
+        ...boxPrims(sx, b.y, z + 0.5, sw, b.d, b.h - 0.5, b.tone),
+      ]
+      out.push(...screenPrims(sx + sw, b.y, z + 0.5, b.d, b.h - 0.5, 0.09))
+      return out
+    }
+    case 'phone': {
+      // A smartphone standing on its edge, screen facing the flow (+x).
+      const pw = 0.14
+      const px = cx - pw / 2
+      const out: Prim[] = [...boxPrims(px, b.y, z, pw, b.d, b.h, b.tone)]
+      out.push(...screenPrims(px + pw, b.y, z, b.d, b.h, 0.07))
+      // Camera notch.
+      const [nx, ny] = iso(px + pw, cy, z + b.h - 0.07)
+      out.push({ el: 'circle', cls: 'notch', cx: nx, cy: ny + 2.5, r: 1.4 })
+      return out
+    }
+    case 'door':
+      return doorPrims(b)
+  }
+}
+
+// A revolving door: a floor disc, a glass drum, four wings that turn, and a
+// canopy on top. The wings are four-fold symmetric, so animating a quarter
+// turn and looping it looks like continuous rotation.
+function doorPrims(b: Block): Prim[] {
+  const z = b.z ?? 0
+  const cx = b.x + b.w / 2
+  const cy = b.y + b.d / 2
+  const r = Math.min(b.w, b.d) / 2
+  const h = b.h - 0.3
+  const out: Prim[] = []
+  // Floor disc.
+  out.push(...cylPrims(cx, cy, r + 0.15, z, 0.08, 'node'))
+  // The glass drum, behind the wings.
+  out.push(...cylPrims(cx, cy, r, z + 0.08, h, 'glass').slice(0, 1))
+  const wing = (a: number): string => {
+    const ex = cx + Math.cos(a) * r * 0.96
+    const ey = cy + Math.sin(a) * r * 0.96
+    return pts([iso(cx, cy, z + 0.08), iso(ex, ey, z + 0.08), iso(ex, ey, z + 0.08 + h), iso(cx, cy, z + 0.08 + h)])
+  }
+  const steps = 24
+  for (let k = 0; k < 4; k++) {
+    const base = (k * Math.PI) / 2 + Math.PI / 8
+    const values: string[] = []
+    for (let s = 0; s <= steps; s++) values.push(wing(base + (s / steps) * (Math.PI / 2)))
+    out.push({ el: 'polygon', cls: 'wing', points: values[0], anim: { values: values.join(';'), dur: 3.2 } })
+  }
+  // Central post.
+  out.push({ el: 'path', cls: 'post', d: line(iso(cx, cy, z + 0.08), iso(cx, cy, z + 0.08 + h)) })
+  // Front edge of the glass, drawn over the wings.
+  const [sx, base] = iso(cx, cy, z + 0.08)
+  const rx = r * U * RX
+  const ry = r * U * RY
+  out.push({ el: 'path', cls: 'glass-edge', d: `M${f1(sx - rx)},${f1(base)} A${f1(rx)},${f1(ry)} 0 0 0 ${f1(sx + rx)},${f1(base)} M${f1(sx - rx)},${f1(base - h * U)} L${f1(sx - rx)},${f1(base)} M${f1(sx + rx)},${f1(base - h * U)} L${f1(sx + rx)},${f1(base)}` })
+  // Canopy.
+  out.push(...cylPrims(cx, cy, r + 0.15, z + 0.08 + h, 0.22, b.tone))
+  return out
 }
 
 // --- Scenes ----------------------------------------------------------------
@@ -50,88 +257,104 @@ interface Scene {
 
 const centre = (b: Block): [number, number] => [b.x + b.w / 2, b.y + b.d / 2]
 
+// Unplugged, a plugin hovers PULL units out and LIFT units up; plugging in
+// slides it home and sets it down onto the floor.
+const PULL = 1.9
+const LIFT = 0.7
+
 function kernelScene(): Scene {
+  const half = 1.8
   const core: Block = {
-    shape: 'box', x: 4.2, y: 4.2, w: 3.6, d: 3.6, h: 1.4, tone: 'core',
-    label: 'Kernel', sub: 'config · events · db',
+    shape: 'box', x: 6 - half, y: 6 - half, w: half * 2, d: half * 2, h: 1.4, tone: 'core',
+    label: 'Kernel',
   }
   const names = ['Reports', 'Notify', 'Audit', 'Client A', 'Inventory', 'Billing']
-  const plugins: Block[] = names.map((label, i) => {
+  const blocks: Block[] = [core]
+  const sockets: Socket[] = []
+  const links: Link[] = []
+  names.forEach((label, i) => {
     const a = (i / names.length) * Math.PI * 2 - Math.PI * 0.75
-    const cx = 6 + Math.cos(a) * 4.9
-    const cy = 6 + Math.sin(a) * 4.9
-    return {
-      shape: 'box', x: cx - 0.9, y: cy - 0.9, w: 1.8, d: 1.8, h: 0.7, z: 0.5,
-      tone: 'accent', label, float: i * 0.6,
-    }
+    const ux = Math.cos(a)
+    const uy = Math.sin(a)
+    // Where this direction leaves the kernel's square footprint.
+    const edge = half / Math.max(Math.abs(ux), Math.abs(uy))
+    const plugged = edge + 1.3 // plugin centre when docked
+    const out = plugged + PULL // plugin centre when pulled out
+    const delay = i * 1.1
+    blocks.push({
+      shape: 'box', x: 6 + ux * out - 0.85, y: 6 + uy * out - 0.85, w: 1.7, d: 1.7, h: 0.7, z: 0.12 + LIFT,
+      tone: 'accent', label,
+      plug: { dx: -ux * PULL, dy: -uy * PULL, delay },
+    })
+    sockets.push({ x: 6 + ux * edge, y: 6 + uy * edge, ux, uy, delay })
+    links.push({ from: [6 + ux * edge, 6 + uy * edge], to: [6 + ux * (out + 0.85), 6 + uy * (out + 0.85)], delay })
   })
   return {
-    label: 'A kernel in the centre with six plugins docked around it, exchanging events',
-    blocks: [core, ...plugins],
-    links: plugins.map((p, i) => ({ from: centre(core), to: centre(p), delay: i * 0.5, both: true })),
+    label: 'A kernel in the centre; six plugins take turns plugging into it and unplugging again',
+    blocks,
+    links,
+    sockets,
   }
 }
 
-function rows(labels: string[], x: number, tone: Tone, shape: Block['shape'] = 'box', extra: Partial<Block> = {}): Block[] {
-  return labels.map((label, i) => ({
-    shape, x, y: i * 3, w: 1.8, d: 1.8, h: 0.8, tone, label, ...extra,
-  }))
+function row(i: number, x: number, shape: Shape, label: string, tone: Tone, extra: Partial<Block> = {}): Block {
+  const tall: Partial<Record<Shape, number>> = { monitor: 1.55, phone: 1.25, person: 2.1 }
+  return { shape, x, y: i * 3, w: 1.8, d: 1.8, h: tall[shape] ?? 0.8, tone, label, ...extra }
 }
 
-function throughScene(
-  left: Block[],
-  middle: Block,
-  right: Block[],
-  label: string,
-): Scene {
-  const mx = middle.x + middle.w / 2
+// Left items -> middle -> right items. With `converge`, every track meets
+// at the middle's centre (a single door) instead of running straight across.
+function throughScene(left: Block[], middle: Block, right: Block[], label: string, converge = false): Scene {
+  const [mx, my] = centre(middle)
   const links: Link[] = []
   left.forEach((b, i) => {
-    const [, cy] = centre(b)
-    links.push({ from: centre(b), to: [mx, left.length === 1 ? cy : cy], delay: i * 0.7 })
+    const [cx, cy] = centre(b)
+    links.push({ from: [cx, cy], to: [mx, converge ? my : cy], delay: i * 0.7 })
   })
   right.forEach((b, i) => {
     const [cx, cy] = centre(b)
-    links.push({ from: [mx, cy], to: [cx, cy], delay: 1 + i * 0.7 })
+    links.push({ from: [mx, converge ? my : cy], to: [cx, cy], delay: 1.2 + i * 0.7 })
   })
   return { label, blocks: [...left, middle, ...right], links }
 }
 
 function gatewayScene(): Scene {
   return throughScene(
-    rows(['Web', 'Mobile', 'Partner API'], 0, 'node'),
+    [
+      row(0, 0, 'monitor', 'Web', 'node'),
+      row(1, 0, 'phone', 'Mobile', 'node', { y: 3.1, d: 1.2, h: 1.6 }),
+      row(2, 0, 'box', 'Partner API', 'node', { h: 1.1, layers: 3 }),
+    ],
     {
-      shape: 'box', x: 5.4, y: -0.4, w: 2.6, d: 8.6, h: 1.8, tone: 'core', layers: 4,
-      label: 'Gateway', sub: 'auth · limits · trace · logs',
+      shape: 'door', x: 5.2, y: 1.9, w: 4, d: 4, h: 2.6, tone: 'core',
+      label: 'Gateway',
     },
-    rows(['Orders', 'Users', 'Payments'], 11.4, 'accent'),
-    'Web, mobile and partner clients pass through one gateway, built from layers of middleware, to three services',
+    [row(0, 11.4, 'box', 'Orders', 'accent'), row(1, 11.4, 'box', 'Users', 'accent'), row(2, 11.4, 'box', 'Payments', 'accent')],
+    'Web, mobile and partner clients all pass through one gateway, drawn as a revolving door, to three services',
+    true,
   )
 }
 
 function iamScene(): Scene {
-  const employee: Block = {
-    shape: 'cyl', x: 0, y: 3, w: 1.8, d: 1.8, h: 1.1, tone: 'node', label: 'Employee', sub: 'one login',
-  }
   return throughScene(
-    [employee],
+    [row(1, 0, 'person', 'Employee', 'accent', { sub: 'one login' })],
     {
       shape: 'box', x: 5.4, y: -0.4, w: 2.6, d: 8.6, h: 1.6, tone: 'core',
       label: 'Identity', sub: 'SSO · roles · tokens',
     },
-    rows(['HR', 'Finance', 'Operations'], 11.4, 'accent'),
+    [row(0, 11.4, 'box', 'HR', 'accent'), row(1, 11.4, 'box', 'Finance', 'accent'), row(2, 11.4, 'box', 'Operations', 'accent')],
     'An employee signs in once through the identity service, which issues tokens to three applications',
   )
 }
 
 function multidbScene(): Scene {
   return throughScene(
-    rows(['a.app.io', 'b.app.io', 'c.app.io'], 0, 'node'),
+    ['a.app.io', 'b.app.io', 'c.app.io'].map((l, i) => row(i, 0, 'monitor', l, 'node')),
     {
       shape: 'box', x: 5.4, y: -0.4, w: 2.6, d: 8.6, h: 1.4, tone: 'core',
       label: 'Tenant router', sub: 'resolve · catalog · pool',
     },
-    rows(['Tenant A', 'Tenant B', 'Tenant C'], 11.4, 'accent', 'cyl', { h: 1.3, layers: 3 }),
+    ['Tenant A', 'Tenant B', 'Tenant C'].map((l, i) => row(i, 11.4, 'cyl', l, 'accent', { h: 1.3, layers: 3 })),
     'Requests from three tenants pass through one tenant router, which connects each to its own database',
   )
 }
@@ -145,90 +368,33 @@ const scene = computed<Scene>(() => {
   }
 })
 
-// --- Projection ------------------------------------------------------------
-const U = 19 // pixels per grid unit
-const COS = Math.cos(Math.PI / 6)
-const SIN = 0.5
+// --- Plug and unplug -------------------------------------------------------
+// Each plugin rides in, stays docked while its socket glows, then pulls out
+// and rests. Plugins are staggered so one is always on the move.
+const PLUG_DUR = 6.6
+const PLUG_TIMES = '0;0.14;0.55;0.69;1'
+const PLUG_SPLINES = '0.5 0 0.2 1;0 0 1 1;0.5 0 0.5 1;0 0 1 1'
 
-function iso(x: number, y: number, z = 0): [number, number] {
-  return [(x - y) * COS * U, (x + y) * SIN * U - z * U]
-}
-const pts = (list: [number, number][]) => list.map(([a, b]) => `${a.toFixed(1)},${b.toFixed(1)}`).join(' ')
-
-interface Face { points: string; cls: string }
-interface Drawn {
-  key: string
-  faces: Face[]
-  ellipses: { cx: number; cy: number; rx: number; ry: number; cls: string }[]
-  float?: number
-  depth: number
+function plugValues(p: Block['plug']) {
+  if (!p) return ''
+  const [sx, sy0] = iso(p.dx, p.dy)
+  const sy = sy0 + LIFT * U
+  return `0,0;${f1(sx)},${f1(sy)};${f1(sx)},${f1(sy)};0,0;0,0`
 }
 
-function boxFaces(x: number, y: number, z: number, w: number, d: number, h: number, tone: Tone): Face[] {
-  const t = z + h
-  return [
-    // +y face (lower left on screen)
-    { cls: `f-left t-${tone}`, points: pts([iso(x, y + d, z), iso(x + w, y + d, z), iso(x + w, y + d, t), iso(x, y + d, t)]) },
-    // +x face (lower right on screen)
-    { cls: `f-right t-${tone}`, points: pts([iso(x + w, y, z), iso(x + w, y + d, z), iso(x + w, y + d, t), iso(x + w, y, t)]) },
-    { cls: `f-top t-${tone}`, points: pts([iso(x, y, t), iso(x + w, y, t), iso(x + w, y + d, t), iso(x, y + d, t)]) },
-  ]
-}
-
-// An isometric circle of radius r is an ellipse sqrt(1.5) r wide, 1/sqrt(2) r tall.
-function cylParts(b: Block, z: number, h: number) {
-  const r = Math.min(b.w, b.d) / 2
-  const [cx, cyBase] = iso(b.x + b.w / 2, b.y + b.d / 2, z)
-  const rx = r * U * Math.SQRT2 * COS
-  const ry = r * U * Math.SQRT2 * SIN
-  const top = cyBase - h * U
-  return {
-    side: {
-      cls: `f-left t-${b.tone}`,
-      points: '',
-      d: `M${cx - rx},${top} L${cx - rx},${cyBase} A${rx},${ry} 0 0 0 ${cx + rx},${cyBase} L${cx + rx},${top} Z`,
-    },
-    top: { cx, cy: top, rx, ry, cls: `f-top t-${b.tone}` },
-  }
-}
-
-const drawn = computed(() => {
-  const out: (Drawn & { paths: { d: string; cls: string }[] })[] = []
-  scene.value.blocks.forEach((b, i) => {
-    const z0 = b.z ?? 0
-    const faces: Face[] = []
-    const ellipses: Drawn['ellipses'] = []
-    const paths: { d: string; cls: string }[] = []
-    const layers = b.layers ?? 1
-    const gap = layers > 1 ? 0.12 : 0
-    const lh = (b.h - gap * (layers - 1)) / layers
-    for (let l = 0; l < layers; l++) {
-      const z = z0 + l * (lh + gap)
-      if (b.shape === 'box') {
-        faces.push(...boxFaces(b.x, b.y, z, b.w, b.d, lh, b.tone))
-      } else {
-        const c = cylParts(b, z, lh)
-        paths.push({ d: c.side.d, cls: c.side.cls })
-        ellipses.push(c.top)
-      }
-    }
-    out.push({
+// --- Drawing order ---------------------------------------------------------
+const drawn = computed(() =>
+  scene.value.blocks
+    .map((b, i) => ({
       key: `b${i}`,
-      faces,
-      ellipses,
-      paths,
-      float: b.float,
-      depth: b.x + b.w / 2 + b.y + b.d / 2,
-    })
-  })
-  // Painter's order: blocks further back (smaller x + y) first.
-  return out.sort((a, b) => a.depth - b.depth)
-})
-
-// Cylinders draw their layers bottom to top, sides and tops interleaved.
-function cylLayers(item: { paths: { d: string; cls: string }[]; ellipses: Drawn['ellipses'] }) {
-  return item.paths.map((p, i) => ({ side: p, top: item.ellipses[i] }))
-}
+      prims: shapePrims(b),
+      plug: b.plug ? { values: plugValues(b.plug), delay: b.plug.delay } : undefined,
+      // Painter's order: further back (smaller x + y) first. Plugins sort by
+      // their docked position so they stay in front of or behind the kernel.
+      depth: b.x + b.w / 2 + b.y + b.d / 2 + (b.plug ? b.plug.dx + b.plug.dy : 0),
+    }))
+    .sort((a, b) => a.depth - b.depth),
+)
 
 const labels = computed(() =>
   scene.value.blocks
@@ -240,15 +406,14 @@ const labels = computed(() =>
       return {
         key: `l${i}`,
         x,
-        // Core labels sit in a tag centred on the block's top face; the rest
-        // float above their block.
+        // Core labels sit in a tag centred on the block's top; the rest float above.
         y: core ? y + (b.sub ? 14 : 6) : y - 10 - lift,
         // Rough tag width from character counts (bold sans, then mono).
         tagW: Math.max(b.label!.length * 8.4, (b.sub?.length ?? 0) * 5.9) + 20,
         text: b.label!,
         sub: b.sub,
         core,
-        float: b.float,
+        plug: b.plug ? { values: plugValues(b.plug), delay: b.plug.delay } : undefined,
       }
     }),
 )
@@ -257,24 +422,32 @@ const links = computed(() =>
   scene.value.links.map((l, i) => {
     const a = iso(l.from[0], l.from[1], 0.02)
     const b = iso(l.to[0], l.to[1], 0.02)
+    return { key: `k${i}`, d: line(a, b), delay: l.delay }
+  }),
+)
+
+// Kernel sockets: a small pad on the floor at the kernel's edge.
+const sockets = computed(() =>
+  (scene.value.sockets ?? []).map((s, i) => {
+    const px = -s.uy * 0.32
+    const py = s.ux * 0.32
+    const o = 0.42
     return {
-      key: `k${i}`,
-      d: `M${a[0].toFixed(1)},${a[1].toFixed(1)} L${b[0].toFixed(1)},${b[1].toFixed(1)}`,
-      back: `M${b[0].toFixed(1)},${b[1].toFixed(1)} L${a[0].toFixed(1)},${a[1].toFixed(1)}`,
-      delay: l.delay,
-      both: l.both,
+      key: `s${i}`,
+      points: pts([
+        iso(s.x + px, s.y + py, 0.03),
+        iso(s.x + px + s.ux * o, s.y + py + s.uy * o, 0.03),
+        iso(s.x - px + s.ux * o, s.y - py + s.uy * o, 0.03),
+        iso(s.x - px, s.y - py, 0.03),
+      ]),
+      delay: s.delay,
     }
   }),
 )
 
 // A small cube, centred on its base, that rides along the tracks.
-const packet = (() => {
-  const s = 0.32
-  return boxFaces(-s / 2, -s / 2, 0.05, s, s, s, 'core').map((f) => ({
-    ...f,
-    cls: f.cls.replace('t-core', 't-packet'),
-  }))
-})()
+const packet = boxPrims(-0.16, -0.16, 0.05, 0.32, 0.32, 0.32, 'packet')
+const showPackets = computed(() => !scene.value.sockets)
 
 // The floor: a thin slab under everything, with a faint grid on top.
 const floor = computed(() => {
@@ -283,24 +456,12 @@ const floor = computed(() => {
   const minY = Math.floor(Math.min(...bs.map((b) => b.y))) - 1
   const maxX = Math.ceil(Math.max(...bs.map((b) => b.x + b.w))) + 1
   const maxY = Math.ceil(Math.max(...bs.map((b) => b.y + b.d))) + 1
-  const faces = boxFaces(minX, minY, -0.35, maxX - minX, maxY - minY, 0.35, 'node').map((f) => ({
-    ...f,
-    cls: f.cls.replace('t-node', 't-floor'),
-  }))
+  const faces = boxPrims(minX, minY, -0.35, maxX - minX, maxY - minY, 0.35, 'floor')
   const grid: string[] = []
-  for (let x = minX + 1; x < maxX; x++) {
-    const a = iso(x, minY), b = iso(x, maxY)
-    grid.push(`M${a[0].toFixed(1)},${a[1].toFixed(1)}L${b[0].toFixed(1)},${b[1].toFixed(1)}`)
-  }
-  for (let y = minY + 1; y < maxY; y++) {
-    const a = iso(minX, y), b = iso(maxX, y)
-    grid.push(`M${a[0].toFixed(1)},${a[1].toFixed(1)}L${b[0].toFixed(1)},${b[1].toFixed(1)}`)
-  }
-  // Fit the view to everything drawn: the floor, each block's top and the
-  // labels floating above the blocks.
-  const points: [number, number][] = [
-    iso(minX, minY), iso(maxX, minY), iso(minX, maxY), iso(maxX, maxY, -0.35),
-  ]
+  for (let x = minX + 1; x < maxX; x++) grid.push(line(iso(x, minY), iso(x, maxY)))
+  for (let y = minY + 1; y < maxY; y++) grid.push(line(iso(minX, y), iso(maxX, y)))
+  // Fit the view to everything drawn: the floor, each block's top and the labels.
+  const points: P[] = [iso(minX, minY), iso(maxX, minY), iso(minX, maxY), iso(maxX, maxY, -0.35)]
   for (const b of bs) {
     const t = (b.z ?? 0) + b.h
     points.push(iso(b.x, b.y, t), iso(b.x + b.w, b.y, t), iso(b.x, b.y + b.d, t))
@@ -333,37 +494,41 @@ const floor = computed(() => {
         <path v-for="l in links" :key="l.key" :d="l.d" />
       </g>
 
-      <!-- Packets ride the tracks under the blocks, so they seem to leave one
-           block and slide into the next. Each starts hidden until it begins. -->
-      <g class="iso-packets">
-        <template v-for="l in links" :key="`p${l.key}`">
-          <g opacity="0">
-            <polygon v-for="(f, i) in packet" :key="i" :class="f.cls" :points="f.points" />
-            <animateMotion :path="l.d" dur="2.6s" :begin="`${l.delay}s`" repeatCount="indefinite"
-              calcMode="spline" keyTimes="0;1" keySplines="0.45 0 0.55 1" />
-            <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.15;0.85;1" dur="2.6s"
-              :begin="`${l.delay}s`" repeatCount="indefinite" />
-          </g>
-          <g v-if="l.both" opacity="0">
-            <polygon v-for="(f, i) in packet" :key="i" :class="f.cls" :points="f.points" />
-            <animateMotion :path="l.back" dur="2.6s" :begin="`${l.delay + 1.3}s`" repeatCount="indefinite"
-              calcMode="spline" keyTimes="0;1" keySplines="0.45 0 0.55 1" />
-            <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.15;0.85;1" dur="2.6s"
-              :begin="`${l.delay + 1.3}s`" repeatCount="indefinite" />
-          </g>
+      <!-- Kernel sockets light up while their plugin is docked. -->
+      <g class="iso-sockets">
+        <template v-for="s in sockets" :key="s.key">
+          <polygon class="socket" :points="s.points" />
+          <polygon v-if="!reduce" class="socket-glow" :points="s.points" opacity="0">
+            <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.13;0.15;0.54;0.56;1"
+              :dur="`${PLUG_DUR}s`" :begin="`${s.delay}s`" repeatCount="indefinite" />
+          </polygon>
         </template>
       </g>
 
-      <g
-        v-for="item in drawn"
-        :key="item.key"
-        :class="{ 'iso-float': item.float !== undefined }"
-        :style="item.float !== undefined ? { animationDelay: `${item.float}s` } : undefined"
-      >
-        <polygon v-for="(f, i) in item.faces" :key="i" :class="f.cls" :points="f.points" />
-        <template v-for="(c, i) in cylLayers(item)" :key="`c${i}`">
-          <path :class="c.side.cls" :d="c.side.d" />
-          <ellipse :class="c.top.cls" :cx="c.top.cx" :cy="c.top.cy" :rx="c.top.rx" :ry="c.top.ry" />
+      <!-- Packets ride the tracks under the blocks, so they seem to leave one
+           block and slide into the next. Each starts hidden until it begins. -->
+      <g v-if="showPackets && !reduce" class="iso-packets">
+        <g v-for="l in links" :key="`p${l.key}`" opacity="0">
+          <polygon v-for="(f, i) in packet" :key="i" :class="f.cls" :points="f.points" />
+          <animateMotion :path="l.d" dur="2.6s" :begin="`${l.delay}s`" repeatCount="indefinite"
+            calcMode="spline" keyTimes="0;1" keySplines="0.45 0 0.55 1" />
+          <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.15;0.85;1" dur="2.6s"
+            :begin="`${l.delay}s`" repeatCount="indefinite" />
+        </g>
+      </g>
+
+      <g v-for="item in drawn" :key="item.key">
+        <animateTransform v-if="item.plug && !reduce" attributeName="transform" type="translate"
+          :values="item.plug.values" :keyTimes="PLUG_TIMES" calcMode="spline" :keySplines="PLUG_SPLINES"
+          :dur="`${PLUG_DUR}s`" :begin="`${item.plug.delay}s`" repeatCount="indefinite" />
+        <template v-for="(p, i) in item.prims" :key="i">
+          <polygon v-if="p.el === 'polygon'" :class="p.cls" :points="p.points">
+            <animate v-if="p.anim && !reduce" attributeName="points" :values="p.anim.values"
+              :dur="`${p.anim.dur}s`" repeatCount="indefinite" />
+          </polygon>
+          <path v-else-if="p.el === 'path'" :class="p.cls" :d="p.d" />
+          <ellipse v-else-if="p.el === 'ellipse'" :class="p.cls" :cx="p.cx" :cy="p.cy" :rx="p.rx" :ry="p.ry" />
+          <circle v-else :class="p.cls" :cx="p.cx" :cy="p.cy" :r="p.r" />
         </template>
       </g>
 
@@ -371,9 +536,11 @@ const floor = computed(() => {
         v-for="l in labels"
         :key="l.key"
         class="iso-label"
-        :class="{ 'iso-float': l.float !== undefined, 'iso-label--core': l.core }"
-        :style="l.float !== undefined ? { animationDelay: `${l.float}s` } : undefined"
+        :class="{ 'iso-label--core': l.core }"
       >
+        <animateTransform v-if="l.plug && !reduce" attributeName="transform" type="translate"
+          :values="l.plug.values" :keyTimes="PLUG_TIMES" calcMode="spline" :keySplines="PLUG_SPLINES"
+          :dur="`${PLUG_DUR}s`" :begin="`${l.plug.delay}s`" repeatCount="indefinite" />
         <rect
           v-if="l.core"
           class="iso-tag"
@@ -510,25 +677,67 @@ ellipse {
   font-weight: 500;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .iso-float {
-    animation: iso-float 3.6s ease-in-out infinite;
-  }
+/* Devices */
+.screen {
+  fill: color-mix(in srgb, var(--sapphire-sky) 75%, var(--twilight-indigo));
+}
+.screen-ui {
+  fill: var(--frosted-blue);
+  opacity: 0.8;
+}
+.notch {
+  fill: var(--twilight-indigo);
+}
+.led {
+  fill: var(--light-green);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .iso-packets {
-    display: none;
-  }
+/* Person */
+.head.t-accent {
+  fill: color-mix(in srgb, var(--frosted-blue) 60%, var(--surface));
+  stroke: color-mix(in srgb, var(--frosted-blue) 60%, var(--twilight-indigo));
+  stroke-width: 0.75;
+}
+.head-shine {
+  fill: #fff;
+  opacity: 0.55;
 }
 
-@keyframes iso-float {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-5px);
-  }
+/* Revolving door */
+.f-left.t-glass {
+  fill: color-mix(in srgb, var(--frosted-blue) 22%, transparent);
+  stroke: color-mix(in srgb, var(--frosted-blue) 70%, var(--twilight-indigo));
+  stroke-width: 0.75;
+}
+.wing {
+  fill: color-mix(in srgb, var(--frosted-blue) 55%, transparent);
+  stroke: var(--sapphire-sky);
+  stroke-width: 1.2;
+}
+.post {
+  stroke: var(--twilight-indigo);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+.glass-edge {
+  fill: none;
+  stroke: color-mix(in srgb, var(--frosted-blue) 80%, var(--twilight-indigo));
+  stroke-width: 1.2;
+}
+
+/* Kernel plugs and sockets */
+.prong {
+  stroke: var(--twilight-indigo);
+  stroke-width: 5;
+  stroke-linecap: round;
+}
+
+.socket {
+  fill: var(--twilight-indigo);
+  opacity: 0.55;
+}
+.socket-glow {
+  fill: var(--light-green);
+  filter: drop-shadow(0 0 5px var(--light-green));
 }
 </style>
