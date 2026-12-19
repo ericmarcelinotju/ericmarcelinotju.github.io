@@ -16,7 +16,7 @@ const reduce =
   window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
 type Tone = 'core' | 'node' | 'accent'
-type Shape = 'box' | 'cyl' | 'person' | 'monitor' | 'phone' | 'door'
+type Shape = 'box' | 'cyl' | 'person' | 'monitor' | 'phone' | 'door' | 'hub' | 'plug'
 
 interface Block {
   shape: Shape
@@ -35,6 +35,8 @@ interface Block {
   layers?: number
   /** Plug in and out: slide this far (grid units) toward `toward`, with a delay. */
   plug?: { dx: number; dy: number; delay: number }
+  /** For a hub: the sockets in its wall, by angle, each glowing in time with its plug. */
+  sockets?: { a: number; delay: number }[]
 }
 
 interface Link {
@@ -43,20 +45,12 @@ interface Link {
   delay: number
 }
 
-interface Socket {
-  x: number
-  y: number
-  /** Direction from the socket out to its plugin, in grid units. */
-  ux: number
-  uy: number
-  delay: number
-}
-
 interface Scene {
   label: string
   blocks: Block[]
   links: Link[]
-  sockets?: Socket[]
+  /** Leave the packets out (the kernel scene animates its plugs instead). */
+  noPackets?: boolean
 }
 
 // --- Projection ------------------------------------------------------------
@@ -86,6 +80,8 @@ interface Prim {
   r?: number
   /** Animated polygon points (SMIL), looping. */
   anim?: { values: string; dur: number }
+  /** Fades in while the plug with this delay is docked. */
+  glow?: number
 }
 
 function boxPrims(x: number, y: number, z: number, w: number, d: number, h: number, tone: string, extra = ''): Prim[] {
@@ -130,17 +126,6 @@ function shapePrims(b: Block): Prim[] {
   const z = b.z ?? 0
   const cx = b.x + b.w / 2
   const cy = b.y + b.d / 2
-  if (b.plug) {
-    // A plugin carries a plug: a short prong pointing at its socket.
-    const len = Math.hypot(b.plug.dx, b.plug.dy)
-    const ux = b.plug.dx / len
-    const uy = b.plug.dy / len
-    const tip: P = iso(cx + ux * (b.w / 2 + 0.42), cy + uy * (b.d / 2 + 0.42), z + 0.12)
-    return [
-      { el: 'path', cls: 'prong', d: line(iso(cx, cy, z + 0.12), tip) },
-      ...boxPrims(b.x, b.y, z, b.w, b.d, b.h, b.tone),
-    ]
-  }
   switch (b.shape) {
     case 'box': {
       const layers = b.layers ?? 1
@@ -211,7 +196,129 @@ function shapePrims(b: Block): Prim[] {
     }
     case 'door':
       return doorPrims(b)
+    case 'hub':
+      return hubPrims(b)
+    case 'plug':
+      return plugPrims(b)
   }
+}
+
+// A box turned to face direction (ux, uy): length along it, width across.
+// Only the side faces turned toward the viewer (normal x + y > 0) are drawn.
+function orientedBox(cx: number, cy: number, ux: number, uy: number, len: number, wid: number, z: number, h: number, tone: string): Prim[] {
+  const tx = -uy
+  const ty = ux
+  const at = (s: number, r: number, zz: number) =>
+    iso(cx + ux * s * len / 2 + tx * r * wid / 2, cy + uy * s * len / 2 + ty * r * wid / 2, zz)
+  const sides: { n: [number, number]; c: [number, number][] }[] = [
+    { n: [ux, uy], c: [[1, -1], [1, 1]] },
+    { n: [-ux, -uy], c: [[-1, 1], [-1, -1]] },
+    { n: [tx, ty], c: [[1, 1], [-1, 1]] },
+    { n: [-tx, -ty], c: [[-1, -1], [1, -1]] },
+  ]
+  const out: Prim[] = []
+  for (const side of sides) {
+    if (side.n[0] + side.n[1] <= 0) continue
+    const [a, b] = side.c
+    const shade = side.n[1] > side.n[0] ? 'f-left' : 'f-right'
+    out.push({
+      el: 'polygon',
+      cls: `${shade} t-${tone}`,
+      points: pts([at(a[0], a[1], z), at(b[0], b[1], z), at(b[0], b[1], z + h), at(a[0], a[1], z + h)]),
+    })
+  }
+  out.push({
+    el: 'polygon',
+    cls: `f-top t-${tone}`,
+    points: pts([at(-1, -1, z + h), at(1, -1, z + h), at(1, 1, z + h), at(-1, 1, z + h)]),
+  })
+  return out
+}
+
+// Sockets and plugs share one height, so the pins line up with the holes.
+const SOCKET_Z = 0.72
+
+// The kernel: a round hub with a socket in its wall for each plugin. Sockets
+// on the far side are hidden by the hub itself, so only the near ones are drawn.
+function hubPrims(b: Block): Prim[] {
+  const cx = b.x + b.w / 2
+  const cy = b.y + b.d / 2
+  const r = Math.min(b.w, b.d) / 2
+  const out: Prim[] = [...cylPrims(cx, cy, r, b.z ?? 0, b.h, b.tone)]
+  for (const s of b.sockets ?? []) {
+    const ux = Math.cos(s.a)
+    const uy = Math.sin(s.a)
+    if (ux + uy < 0.2) continue
+    const tx = -uy
+    const ty = ux
+    const wx = cx + ux * (r + 0.02)
+    const wy = cy + uy * (r + 0.02)
+    const plate = pts([
+      iso(wx - tx * 0.42, wy - ty * 0.42, SOCKET_Z - 0.34),
+      iso(wx + tx * 0.42, wy + ty * 0.42, SOCKET_Z - 0.34),
+      iso(wx + tx * 0.42, wy + ty * 0.42, SOCKET_Z + 0.34),
+      iso(wx - tx * 0.42, wy - ty * 0.42, SOCKET_Z + 0.34),
+    ])
+    out.push({ el: 'polygon', cls: 'socket', points: plate })
+    out.push({ el: 'polygon', cls: 'socket-glow', points: plate, glow: s.delay })
+    for (const side of [-1, 1]) {
+      const hx = wx + tx * 0.15 * side
+      const hy = wy + ty * 0.15 * side
+      out.push({ el: 'path', cls: 'hole', d: line(iso(hx, hy, SOCKET_Z - 0.12), iso(hx, hy, SOCKET_Z + 0.12)) })
+    }
+  }
+  return out
+}
+
+// A plugin: an electrical plug with two pins pointing at its socket and a
+// cable trailing away along the floor. Parts are drawn back to front.
+function plugPrims(b: Block): Prim[] {
+  const p = b.plug!
+  const len = Math.hypot(p.dx, p.dy)
+  const ux = -p.dx / len // pointing away from the kernel
+  const uy = -p.dy / len
+  const tx = -uy
+  const ty = ux
+  const cx = b.x + b.w / 2
+  const cy = b.y + b.d / 2
+  const bodyLen = 0.95
+  const bodyH = 0.62
+  const z = SOCKET_Z - bodyH / 2
+  // Pins leave the body's front face (toward the kernel).
+  const fx = cx - ux * bodyLen / 2
+  const fy = cy - uy * bodyLen / 2
+  const pins: Prim[] = [-1, 1].map((side) => ({
+    el: 'path' as const,
+    cls: 'pin',
+    d: line(
+      iso(fx + tx * 0.15 * side, fy + ty * 0.15 * side, SOCKET_Z),
+      iso(fx + tx * 0.15 * side - ux * 0.5, fy + ty * 0.15 * side - uy * 0.5, SOCKET_Z),
+    ),
+  }))
+  // The cable leaves the back, drops to the floor and runs outward.
+  const bx = cx + ux * bodyLen / 2
+  const by = cy + uy * bodyLen / 2
+  const [c0x, c0y] = iso(bx, by, SOCKET_Z)
+  const [c1x, c1y] = iso(bx + ux * 0.7, by + uy * 0.7, 0.05)
+  const [c2x, c2y] = iso(bx + ux * 1.9, by + uy * 1.9, 0.03)
+  const cable: Prim = {
+    el: 'path',
+    cls: 'cable',
+    d: `M${f1(c0x)},${f1(c0y)} Q${f1(c1x)},${f1(c0y)} ${f1(c1x)},${f1(c1y)} T${f1(c2x)},${f1(c2y)}`,
+  }
+  // The strain relief: a short, narrower collar where the cable meets the body.
+  const collar = orientedBox(cx + ux * (bodyLen / 2 + 0.12), cy + uy * (bodyLen / 2 + 0.12), ux, uy, 0.24, 0.42, SOCKET_Z - 0.17, 0.34, b.tone)
+  const body = orientedBox(cx, cy, ux, uy, bodyLen, b.w * 0.62, z, bodyH, b.tone)
+  // Toward the viewer means x + y increasing on the floor.
+  const pinsInFront = -ux - uy > 0
+  const cableInFront = ux + uy > 0
+  return [
+    ...(cableInFront ? [] : [cable, ...collar]),
+    ...(pinsInFront ? [] : pins),
+    ...body,
+    ...(pinsInFront ? pins : []),
+    ...(cableInFront ? [...collar, cable] : []),
+  ]
 }
 
 // A revolving door: a floor disc, a glass drum, four wings that turn, and a
@@ -257,43 +364,39 @@ function doorPrims(b: Block): Prim[] {
 
 const centre = (b: Block): [number, number] => [b.x + b.w / 2, b.y + b.d / 2]
 
-// Unplugged, a plugin hovers PULL units out and LIFT units up; plugging in
-// slides it home and sets it down onto the floor.
-const PULL = 1.9
-const LIFT = 0.7
+// Unplugged, a plug rests PULL units out from its socket; plugging in pushes
+// it straight home so its pins slide into the holes.
+const PULL = 1.4
+const HUB_R = 2.1
 
 function kernelScene(): Scene {
-  const half = 1.8
   const core: Block = {
-    shape: 'box', x: 6 - half, y: 6 - half, w: half * 2, d: half * 2, h: 1.4, tone: 'core',
-    label: 'Kernel',
+    shape: 'hub', x: 6 - HUB_R, y: 6 - HUB_R, w: HUB_R * 2, d: HUB_R * 2, h: 1.5, tone: 'core',
+    label: 'Kernel', sockets: [],
   }
   const names = ['Reports', 'Notify', 'Audit', 'Client A', 'Inventory', 'Billing']
   const blocks: Block[] = [core]
-  const sockets: Socket[] = []
-  const links: Link[] = []
   names.forEach((label, i) => {
-    const a = (i / names.length) * Math.PI * 2 - Math.PI * 0.75
+    // Offset so no plug points straight at the viewer, where it would hide its socket.
+    const a = (i / names.length) * Math.PI * 2 - Math.PI * 0.75 + Math.PI / 6
     const ux = Math.cos(a)
     const uy = Math.sin(a)
-    // Where this direction leaves the kernel's square footprint.
-    const edge = half / Math.max(Math.abs(ux), Math.abs(uy))
-    const plugged = edge + 1.3 // plugin centre when docked
-    const out = plugged + PULL // plugin centre when pulled out
+    // Docked, the pins (0.5 long) reach the wall from the body's front face.
+    const plugged = HUB_R + 0.5 + 0.95 / 2
+    const out = plugged + PULL
     const delay = i * 1.1
     blocks.push({
-      shape: 'box', x: 6 + ux * out - 0.85, y: 6 + uy * out - 0.85, w: 1.7, d: 1.7, h: 0.7, z: 0.12 + LIFT,
+      shape: 'plug', x: 6 + ux * out - 0.6, y: 6 + uy * out - 0.6, w: 1.2, d: 1.2, h: SOCKET_Z + 0.31,
       tone: 'accent', label,
       plug: { dx: -ux * PULL, dy: -uy * PULL, delay },
     })
-    sockets.push({ x: 6 + ux * edge, y: 6 + uy * edge, ux, uy, delay })
-    links.push({ from: [6 + ux * edge, 6 + uy * edge], to: [6 + ux * (out + 0.85), 6 + uy * (out + 0.85)], delay })
+    core.sockets!.push({ a, delay })
   })
   return {
-    label: 'A kernel in the centre; six plugins take turns plugging into it and unplugging again',
+    label: 'A round kernel with a socket for each plugin; six plugins, drawn as electrical plugs, take turns plugging in and unplugging',
     blocks,
-    links,
-    sockets,
+    links: [],
+    noPackets: true,
   }
 }
 
@@ -377,8 +480,7 @@ const PLUG_SPLINES = '0.5 0 0.2 1;0 0 1 1;0.5 0 0.5 1;0 0 1 1'
 
 function plugValues(p: Block['plug']) {
   if (!p) return ''
-  const [sx, sy0] = iso(p.dx, p.dy)
-  const sy = sy0 + LIFT * U
+  const [sx, sy] = iso(p.dx, p.dy)
   return `0,0;${f1(sx)},${f1(sy)};${f1(sx)},${f1(sy)};0,0;0,0`
 }
 
@@ -426,28 +528,9 @@ const links = computed(() =>
   }),
 )
 
-// Kernel sockets: a small pad on the floor at the kernel's edge.
-const sockets = computed(() =>
-  (scene.value.sockets ?? []).map((s, i) => {
-    const px = -s.uy * 0.32
-    const py = s.ux * 0.32
-    const o = 0.42
-    return {
-      key: `s${i}`,
-      points: pts([
-        iso(s.x + px, s.y + py, 0.03),
-        iso(s.x + px + s.ux * o, s.y + py + s.uy * o, 0.03),
-        iso(s.x - px + s.ux * o, s.y - py + s.uy * o, 0.03),
-        iso(s.x - px, s.y - py, 0.03),
-      ]),
-      delay: s.delay,
-    }
-  }),
-)
-
 // A small cube, centred on its base, that rides along the tracks.
 const packet = boxPrims(-0.16, -0.16, 0.05, 0.32, 0.32, 0.32, 'packet')
-const showPackets = computed(() => !scene.value.sockets)
+const showPackets = computed(() => !scene.value.noPackets)
 
 // The floor: a thin slab under everything, with a faint grid on top.
 const floor = computed(() => {
@@ -494,17 +577,6 @@ const floor = computed(() => {
         <path v-for="l in links" :key="l.key" :d="l.d" />
       </g>
 
-      <!-- Kernel sockets light up while their plugin is docked. -->
-      <g class="iso-sockets">
-        <template v-for="s in sockets" :key="s.key">
-          <polygon class="socket" :points="s.points" />
-          <polygon v-if="!reduce" class="socket-glow" :points="s.points" opacity="0">
-            <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.13;0.15;0.54;0.56;1"
-              :dur="`${PLUG_DUR}s`" :begin="`${s.delay}s`" repeatCount="indefinite" />
-          </polygon>
-        </template>
-      </g>
-
       <!-- Packets ride the tracks under the blocks, so they seem to leave one
            block and slide into the next. Each starts hidden until it begins. -->
       <g v-if="showPackets && !reduce" class="iso-packets">
@@ -522,7 +594,13 @@ const floor = computed(() => {
           :values="item.plug.values" :keyTimes="PLUG_TIMES" calcMode="spline" :keySplines="PLUG_SPLINES"
           :dur="`${PLUG_DUR}s`" :begin="`${item.plug.delay}s`" repeatCount="indefinite" />
         <template v-for="(p, i) in item.prims" :key="i">
-          <polygon v-if="p.el === 'polygon'" :class="p.cls" :points="p.points">
+          <template v-if="p.el === 'polygon' && p.glow !== undefined">
+            <polygon v-if="!reduce" :class="p.cls" :points="p.points" opacity="0">
+              <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.13;0.15;0.54;0.56;1"
+                :dur="`${PLUG_DUR}s`" :begin="`${p.glow}s`" repeatCount="indefinite" />
+            </polygon>
+          </template>
+          <polygon v-else-if="p.el === 'polygon'" :class="p.cls" :points="p.points">
             <animate v-if="p.anim && !reduce" attributeName="points" :values="p.anim.values"
               :dur="`${p.anim.dur}s`" repeatCount="indefinite" />
           </polygon>
@@ -726,18 +804,32 @@ ellipse {
 }
 
 /* Kernel plugs and sockets */
-.prong {
-  stroke: var(--twilight-indigo);
-  stroke-width: 5;
+.pin {
+  stroke: #c9a227;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+}
+.cable {
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 3;
+  stroke-linecap: round;
+  opacity: 0.8;
+}
+.hole {
+  stroke: #0b1a30;
+  stroke-width: 2.2;
   stroke-linecap: round;
 }
 
 .socket {
-  fill: var(--twilight-indigo);
-  opacity: 0.55;
+  fill: #eef4f9;
+  stroke: var(--twilight-indigo);
+  stroke-width: 0.8;
 }
 .socket-glow {
   fill: var(--light-green);
+  stroke: none;
   filter: drop-shadow(0 0 5px var(--light-green));
 }
 </style>
