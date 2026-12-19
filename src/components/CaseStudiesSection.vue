@@ -1,6 +1,78 @@
 <script setup lang="ts">
+import { computed, ref } from 'vue'
 import { caseStudies } from '../data/caseStudies'
 import CaseDiagram from './CaseDiagram.vue'
+
+// A 3D carousel: the active case study faces the reader, its neighbours turn
+// away on either side, and the rest wait behind. Arrows, dots, the keyboard
+// and a swipe all move it; clicking a side card brings that card forward.
+const count = caseStudies.length
+const active = ref(0)
+
+function go(i: number) {
+  active.value = ((i % count) + count) % count // wrap around both ways
+}
+const next = () => go(active.value + 1)
+const prev = () => go(active.value - 1)
+
+// Shortest signed distance from the active card, so the ring wraps: with
+// four cards the one opposite the active card sits straight behind it.
+function offsetOf(i: number) {
+  let d = i - active.value
+  if (d > count / 2) d -= count
+  if (d < -count / 2) d += count
+  return d
+}
+
+const cards = computed(() =>
+  caseStudies.map((study, i) => {
+    const offset = offsetOf(i)
+    const abs = Math.abs(offset)
+    return {
+      study,
+      i,
+      offset,
+      isActive: offset === 0,
+      isVisible: abs <= 1,
+      style: {
+        '--offset': offset,
+        '--abs': abs,
+        zIndex: count - abs,
+      },
+    }
+  }),
+)
+
+const current = computed(() => caseStudies[active.value])
+
+function onKey(e: KeyboardEvent) {
+  if (e.key === 'ArrowRight') {
+    e.preventDefault()
+    next()
+  } else if (e.key === 'ArrowLeft') {
+    e.preventDefault()
+    prev()
+  }
+}
+
+// Swipe on touch and pen. A mouse drag is left alone so text stays selectable.
+let startX: number | null = null
+let startY = 0
+function onPointerDown(e: PointerEvent) {
+  if (e.pointerType === 'mouse') return
+  startX = e.clientX
+  startY = e.clientY
+}
+function onPointerUp(e: PointerEvent) {
+  if (startX === null) return
+  const dx = e.clientX - startX
+  const dy = e.clientY - startY
+  startX = null
+  if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) {
+    if (dx < 0) next()
+    else prev()
+  }
+}
 </script>
 
 <template>
@@ -8,58 +80,180 @@ import CaseDiagram from './CaseDiagram.vue'
     <div class="container">
       <h2 class="section__title">Case studies</h2>
       <p class="section__lead">
-        How I designed three systems that other teams build on, and why.
+        Systems I designed that other teams build on, and why.
       </p>
-      <ol class="cases">
-        <li v-for="study in caseStudies" :key="study.slug">
-          <router-link
-            class="case"
-            :to="{ name: 'case-study', params: { slug: study.slug } }"
-          >
-            <div class="case__body">
-              <h3 class="case__title">{{ study.title }}</h3>
-              <p class="case__summary">{{ study.summary }}</p>
-              <ul class="case__tags">
-                <li v-for="t in study.tags" :key="t">{{ t }}</li>
-              </ul>
-              <span class="case__more">Read the case study →</span>
-            </div>
-            <CaseDiagram class="case__diagram" :kind="study.diagram" />
-          </router-link>
-        </li>
-      </ol>
+    </div>
+
+    <div
+      class="carousel"
+      role="region"
+      aria-roledescription="carousel"
+      aria-label="Case studies"
+      @keydown="onKey"
+      @pointerdown="onPointerDown"
+      @pointerup="onPointerUp"
+      @pointercancel="startX = null"
+    >
+      <div class="carousel__stage">
+        <article
+          v-for="c in cards"
+          :key="c.study.slug"
+          class="case"
+          :class="{
+            'is-active': c.isActive,
+            'is-side': !c.isActive && c.isVisible,
+            'is-back': !c.isVisible,
+          }"
+          :style="c.style"
+          role="group"
+          aria-roledescription="slide"
+          :aria-label="`${c.i + 1} of ${count}: ${c.study.title}`"
+          :aria-hidden="c.isActive ? undefined : 'true'"
+          @click="!c.isActive && go(c.i)"
+        >
+          <CaseDiagram class="case__diagram" :kind="c.study.diagram" />
+          <div class="case__body">
+            <h3 class="case__title">
+              <router-link
+                class="case__link"
+                :to="{ name: 'case-study', params: { slug: c.study.slug } }"
+                :tabindex="c.isActive ? undefined : -1"
+              >
+                {{ c.study.title }}
+              </router-link>
+            </h3>
+            <p class="case__summary">{{ c.study.summary }}</p>
+            <ul class="case__tags">
+              <li v-for="t in c.study.tags" :key="t">{{ t }}</li>
+            </ul>
+            <span class="case__more" aria-hidden="true">Read the case study →</span>
+          </div>
+        </article>
+      </div>
+
+      <div class="carousel__controls">
+        <button type="button" class="carousel__arrow" aria-label="Previous case study" @click="prev">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m15 18-6-6 6-6" />
+          </svg>
+        </button>
+        <div class="carousel__dots">
+          <button
+            v-for="(s, i) in caseStudies"
+            :key="s.slug"
+            type="button"
+            class="carousel__dot"
+            :class="{ 'is-active': active === i }"
+            :aria-label="`Show ${s.title}`"
+            :aria-current="active === i ? 'true' : undefined"
+            @click="go(i)"
+          />
+        </div>
+        <button type="button" class="carousel__arrow" aria-label="Next case study" @click="next">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m9 18 6-6-6-6" />
+          </svg>
+        </button>
+      </div>
+
+      <p class="sr-only" aria-live="polite">
+        Case study {{ active + 1 }} of {{ count }}: {{ current.title }}
+      </p>
     </div>
   </section>
 </template>
 
 <style scoped>
-.cases {
-  list-style: none;
-  display: grid;
-  gap: 18px;
+/* The outer box clips sideways so turned cards never widen the page; the
+   stage inside holds the perspective, so the 3D is not flattened. */
+.carousel {
+  --shift: 58%;
+  --depth: 240px;
+  --turn: 34deg;
   margin-top: 40px;
+  overflow-x: clip;
+  padding: 12px 0 4px;
+  touch-action: pan-y;
 }
 
-.case {
+.carousel__stage {
   display: grid;
-  grid-template-columns: 1fr 1.05fr;
-  gap: 32px;
-  align-items: center;
-  padding: 28px;
+  perspective: 1600px;
+  perspective-origin: 50% 40%;
+  transform-style: preserve-3d;
+  max-width: var(--max-width);
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+/* Every card sits in the same grid cell, so the stage is as tall as the
+   tallest card, and each is moved into place from the centre. */
+.case {
+  grid-area: 1 / 1;
+  justify-self: center;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  width: min(560px, 100%);
+  padding: 22px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
-  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  box-shadow: var(--shadow);
+  transform: translateX(calc(var(--offset) * var(--shift)))
+    translateZ(calc(var(--abs) * var(--depth) * -1))
+    rotateY(calc(var(--offset) * var(--turn) * -1));
+  transition: transform 0.7s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.5s ease,
+    filter 0.5s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  backface-visibility: hidden;
 }
 
-.case:hover {
-  transform: translateY(-2px);
+.case.is-side {
+  opacity: 0.55;
+  filter: saturate(0.7);
+  cursor: pointer;
+}
+
+.case.is-side:hover {
+  opacity: 0.8;
+}
+
+.case.is-back {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.case.is-side .case__link {
+  pointer-events: none;
+}
+
+.case.is-active:hover,
+.case.is-active:focus-within {
   border-color: var(--accent);
   box-shadow: var(--shadow-lift);
 }
 
-.case:focus-visible {
+/* The title link covers the whole active card. */
+.case__link {
+  color: inherit;
+}
+
+.case__link::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius);
+}
+
+.case__link:focus-visible {
+  outline: none;
+}
+
+.case__link:focus-visible::after {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
@@ -73,7 +267,6 @@ import CaseDiagram from './CaseDiagram.vue'
 .case__summary {
   margin-top: 10px;
   color: var(--text-muted);
-  max-width: 46ch;
 }
 
 .case__tags {
@@ -103,15 +296,117 @@ import CaseDiagram from './CaseDiagram.vue'
   transition: transform 0.2s ease;
 }
 
-.case:hover .case__more {
+.case.is-active:hover .case__more {
   transform: translateX(3px);
 }
 
+.carousel__controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  margin-top: 28px;
+}
+
+.carousel__arrow {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
+}
+
+.carousel__arrow svg {
+  width: 20px;
+  height: 20px;
+}
+
+.carousel__arrow:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.carousel__arrow:active {
+  transform: scale(0.94);
+}
+
+.carousel__dots {
+  display: flex;
+  gap: 4px;
+}
+
+/* 24px hit area around an 8px dot. */
+.carousel__dot {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.carousel__dot::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transition: width 0.3s ease, background 0.3s ease;
+}
+
+.carousel__dot.is-active::before {
+  width: 22px;
+  background: var(--accent);
+}
+
+.carousel__arrow:focus-visible,
+.carousel__dot:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
 @media (max-width: 820px) {
+  .carousel {
+    --shift: 70%;
+    --depth: 180px;
+    --turn: 40deg;
+  }
+}
+
+@media (max-width: 560px) {
+  .carousel {
+    --shift: 82%;
+    --depth: 140px;
+  }
+
+  .carousel__stage {
+    padding: 0 32px;
+  }
+
   .case {
-    grid-template-columns: 1fr;
-    gap: 22px;
-    padding: 22px;
+    padding: 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .case {
+    transition: none;
   }
 }
 </style>

@@ -108,6 +108,44 @@ export const caseStudies: CaseStudy[] = [
       'New applications get authentication and permissions by integrating once.',
     ],
   },
+  {
+    slug: 'multidatabase-saas',
+    title: 'Multidatabase SaaS',
+    summary:
+      'One application serving many clients, each with its own database, so every client’s data stays isolated without running a separate deployment per client.',
+    tags: ['Multi-tenancy', 'Database per tenant', 'SaaS'],
+    diagram: 'multidb',
+    problem:
+      'Every new client got its own copy of the application: its own server, its own deployment and its own release to keep up to date. Fixes had to be rolled out client by client, versions drifted apart, and onboarding a client meant days of setup. Putting every client into one shared database was not an option either, because clients expected their data kept apart and some asked for their own backups.',
+    approach: [
+      'One deployment of the application now serves every client, and each client (a tenant) keeps its own database. A small catalog database records each tenant: its domain, its database connection details and its status.',
+      'Every request is resolved to a tenant at the edge, from its subdomain or a tenant header. A tenant router looks the tenant up in the catalog, takes a connection from that tenant’s pool and attaches it to the request, so the business code queries “the database” and never handles tenant IDs itself.',
+      'Onboarding is automated: provisioning a tenant creates its database, runs every migration and seeds its defaults, then marks the tenant active in the catalog. Schema changes run through a migration runner that applies them tenant by tenant and records each database’s version.',
+    ],
+    decisions: [
+      {
+        title: 'A database per tenant over a shared schema',
+        body: 'A shared table with a tenant ID column is cheaper, but one missing filter leaks data between clients. Separate databases make isolation the default, and let one client be backed up, restored, moved or deleted on its own.',
+      },
+      {
+        title: 'Tenant resolved once, at the edge',
+        body: 'The tenant is decided in one middleware and carried on the request context. Business code cannot pick the wrong database by accident, because it never chooses one.',
+      },
+      {
+        title: 'Lazy, bounded connection pools',
+        body: 'Opening a pool for every tenant at startup does not scale. Pools open on a tenant’s first request and idle ones are closed, so the number of open connections follows active tenants, not total tenants.',
+      },
+      {
+        title: 'Migrations that tolerate partial failure',
+        body: 'A migration that fails on one tenant stops there and is reported, while the others carry on. Each database records its own schema version, so a rerun picks up exactly where it left off.',
+      },
+    ],
+    outcomes: [
+      'One codebase and one release for every client instead of a deployment per client.',
+      'A new client is provisioned by one automated step instead of a manual setup.',
+      'Each client’s data sits in its own database and can be backed up or restored on its own.',
+    ],
+  },
 ]
 
 export function findCaseStudy(slug: string): CaseStudy | undefined {
