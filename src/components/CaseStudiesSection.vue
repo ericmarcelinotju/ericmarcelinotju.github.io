@@ -9,25 +9,54 @@ import CaseDiagram from './CaseDiagram.vue'
 const count = caseStudies.length
 const active = ref(0)
 
-function go(i: number) {
-  active.value = ((i % count) + count) % count // wrap around both ways
-}
-const next = () => go(active.value + 1)
-const prev = () => go(active.value - 1)
-
 // How far the cards are being dragged, in cards: 0.5 means half a card
 // toward the next one. It stays 0 unless a drag is in progress.
 const drag = ref(0)
 const dragging = ref(false)
 
-// Signed distance from the front position, so the ring wraps: with four
-// cards the one opposite the active card sits straight behind it. While
+// Signed distance from the front position, so the ring wraps. While
 // dragging the distance is fractional and the cards follow the pointer.
-function offsetOf(i: number) {
-  let d = i - active.value - drag.value
+function offsetFor(i: number, at: number, dragBy = 0) {
+  let d = i - at - dragBy
   if (d > count / 2) d -= count
   if (d < -count / 2) d += count
   return d
+}
+
+// When the ring wraps, a hidden card behind the stack can change sides (from
+// far right to the left, say). Sliding it across would sweep it through the
+// other cards, so it first jumps, unseen and without a transition, to the far
+// end of the side it is entering from, and only then slides in.
+const warp = ref<Record<number, number>>({})
+
+function go(i: number) {
+  const target = ((i % count) + count) % count // wrap around both ways
+  const jumps: Record<number, number> = {}
+  for (let k = 0; k < count; k++) {
+    const before = offsetFor(k, active.value, drag.value)
+    const after = offsetFor(k, target)
+    if (before !== 0 && after !== 0 && Math.sign(before) !== Math.sign(after)) {
+      jumps[k] = Math.sign(after) * Math.max(2, Math.abs(before))
+    }
+  }
+  if (Object.keys(jumps).length === 0) {
+    active.value = target
+    return
+  }
+  warp.value = jumps
+  // Two frames: one to paint the jump, then move with transitions back on.
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      warp.value = {}
+      active.value = target
+    }),
+  )
+}
+const next = () => go(active.value + 1)
+const prev = () => go(active.value - 1)
+
+function offsetOf(i: number) {
+  return warp.value[i] ?? offsetFor(i, active.value, drag.value)
 }
 
 const cards = computed(() =>
@@ -35,17 +64,20 @@ const cards = computed(() =>
     const offset = offsetOf(i)
     const abs = Math.abs(offset)
     const rounded = Math.round(abs)
-    // Full opacity in front, 0.55 beside it, fading out on the way behind.
-    const opacity = abs <= 1 ? 1 - 0.45 * abs : Math.max(0, 0.55 * (2 - abs))
+    // Cards stay opaque so they never show through each other; side cards
+    // are dimmed by an overlay instead, and fade out only on the way behind.
+    const opacity = abs <= 1 ? 1 : Math.max(0, 2 - abs)
     return {
       study,
       i,
       offset,
       isActive: i === active.value,
       isVisible: rounded <= 1,
+      isWarping: i in warp.value,
       style: {
         '--offset': offset,
         '--abs': abs,
+        '--dim': Math.min(abs, 1) * 0.45,
         opacity,
         zIndex: Math.round((count - abs) * 10),
       },
@@ -148,6 +180,7 @@ function onClickCapture(e: MouseEvent) {
             'is-active': c.isActive,
             'is-side': !c.isActive && c.isVisible,
             'is-back': !c.isVisible,
+            'is-warping': c.isWarping,
           }"
           :style="c.style"
           role="group"
@@ -243,7 +276,8 @@ function onClickCapture(e: MouseEvent) {
   display: grid;
   perspective: 1600px;
   perspective-origin: 50% 40%;
-  transform-style: preserve-3d;
+  /* No preserve-3d: each card is drawn flat and stacked by z-index, so cards
+     passing each other mid-move never cut through one another in 3D. */
   max-width: var(--max-width);
   margin: 0 auto;
   padding: 0 24px;
@@ -273,13 +307,30 @@ function onClickCapture(e: MouseEvent) {
   backface-visibility: hidden;
 }
 
+/* Dims cards away from the front. */
+.case::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: var(--radius);
+  background: var(--bg);
+  opacity: var(--dim);
+  pointer-events: none;
+  transition: opacity 0.5s ease;
+}
+
+.case.is-warping,
+.case.is-warping::after,
+.carousel.is-dragging .case::after {
+  transition: none;
+}
+
 .case.is-side {
-  filter: saturate(0.7);
   cursor: pointer;
 }
 
-.case.is-side:hover {
-  filter: saturate(0.9) brightness(1.03);
+.case.is-side:hover::after {
+  opacity: 0.25;
 }
 
 .case.is-back {
