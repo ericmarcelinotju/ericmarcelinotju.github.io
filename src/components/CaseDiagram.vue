@@ -82,6 +82,8 @@ interface Prim {
   anim?: { values: string; dur: number }
   /** Fades in while the plug with this delay is docked. */
   glow?: number
+  /** Animated path, in step with the plug timeline that starts at this delay. */
+  dAnim?: { values: string; delay: number }
 }
 
 function boxPrims(x: number, y: number, z: number, w: number, d: number, h: number, tone: string, extra = ''): Prim[] {
@@ -281,19 +283,27 @@ function plugPrims(b: Block): Prim[] {
   const ty = ux
   const cx = b.x + b.w / 2
   const cy = b.y + b.d / 2
-  const bodyLen = 0.95
+  const bodyLen = BODY_LEN
   const bodyH = 0.62
   const z = SOCKET_Z - bodyH / 2
   // Pins leave the body's front face (toward the kernel).
   const fx = cx - ux * bodyLen / 2
   const fy = cy - uy * bodyLen / 2
+  // As the plug travels in, the part of each pin that has entered the wall
+  // is cut off, so the pins appear to slide into the socket's holes. Pins are
+  // in the plug's own (moving) coordinates; only their visible length changes.
+  const frontGap = Math.hypot(fx - HUB_CX, fy - HUB_CY) - HUB_R // wall distance when out
+  const pinAt = (side: number, progress: number) => {
+    const visible = Math.max(0, Math.min(PIN_LEN, frontGap - PULL * progress))
+    const bx0 = fx + tx * 0.15 * side
+    const by0 = fy + ty * 0.15 * side
+    return line(iso(bx0, by0, SOCKET_Z), iso(bx0 - ux * visible, by0 - uy * visible, SOCKET_Z))
+  }
   const pins: Prim[] = [-1, 1].map((side) => ({
     el: 'path' as const,
     cls: 'pin',
-    d: line(
-      iso(fx + tx * 0.15 * side, fy + ty * 0.15 * side, SOCKET_Z),
-      iso(fx + tx * 0.15 * side - ux * 0.5, fy + ty * 0.15 * side - uy * 0.5, SOCKET_Z),
-    ),
+    d: pinAt(side, 0),
+    dAnim: { values: PLUG_KEYS.map(([, pr]) => pinAt(side, pr)).join(';'), delay: p.delay },
   }))
   // The cable leaves the back, drops to the floor and runs outward.
   const bx = cx + ux * bodyLen / 2
@@ -366,8 +376,12 @@ const centre = (b: Block): [number, number] => [b.x + b.w / 2, b.y + b.d / 2]
 
 // Unplugged, a plug rests PULL units out from its socket; plugging in pushes
 // it straight home so its pins slide into the holes.
-const PULL = 1.4
+const PULL = 1.6
 const HUB_R = 2.1
+const HUB_CX = 6
+const HUB_CY = 6
+const PIN_LEN = 0.5
+const BODY_LEN = 0.95
 
 function kernelScene(): Scene {
   const core: Block = {
@@ -381,8 +395,8 @@ function kernelScene(): Scene {
     const a = (i / names.length) * Math.PI * 2 - Math.PI * 0.75 + Math.PI / 6
     const ux = Math.cos(a)
     const uy = Math.sin(a)
-    // Docked, the pins (0.5 long) reach the wall from the body's front face.
-    const plugged = HUB_R + 0.5 + 0.95 / 2
+    // Docked, the body sits flush on the socket plate with the pins all the way in.
+    const plugged = HUB_R + 0.05 + BODY_LEN / 2
     const out = plugged + PULL
     const delay = i * 1.1
     blocks.push({
@@ -475,13 +489,33 @@ const scene = computed<Scene>(() => {
 // Each plugin rides in, stays docked while its socket glows, then pulls out
 // and rests. Plugins are staggered so one is always on the move.
 const PLUG_DUR = 6.6
-const PLUG_TIMES = '0;0.14;0.55;0.69;1'
-const PLUG_SPLINES = '0.5 0 0.2 1;0 0 1 1;0.5 0 0.5 1;0 0 1 1'
+
+// The timeline as [time, progress] keys, sampled from an easing curve so the
+// plug's slide and its pins' length move in exact step (linear between keys).
+// Progress 0 is pulled out, 1 is fully home.
+const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2)
+// Push in and seat: a slight overshoot at the end that settles back, so the
+// plug lands with a small, firm bump against the socket.
+const pushIn = (t: number) =>
+  t <= 0.85 ? 1.03 * easeInOut(t / 0.85) : 1.03 - 0.03 * ((t - 0.85) / 0.15)
+const PLUG_KEYS: [number, number][] = (() => {
+  const keys: [number, number][] = []
+  const steps = 12
+  for (let k = 0; k <= steps; k++) keys.push([0.15 * (k / steps), pushIn(k / steps)])
+  keys.push([0.55, 1])
+  for (let k = 1; k <= steps; k++) keys.push([0.55 + 0.14 * (k / steps), 1 - easeInOut(k / steps)])
+  keys.push([1, 0])
+  return keys
+})()
+const PLUG_TIMES = PLUG_KEYS.map(([t]) => t.toFixed(4)).join(';')
 
 function plugValues(p: Block['plug']) {
   if (!p) return ''
-  const [sx, sy] = iso(p.dx, p.dy)
-  return `0,0;${f1(sx)},${f1(sy)};${f1(sx)},${f1(sy)};0,0;0,0`
+  const len = Math.hypot(p.dx, p.dy)
+  return PLUG_KEYS.map(([, pr]) => {
+    const [sx, sy] = iso((p.dx / len) * PULL * pr, (p.dy / len) * PULL * pr)
+    return `${f1(sx)},${f1(sy)}`
+  }).join(';')
 }
 
 // --- Drawing order ---------------------------------------------------------
@@ -591,7 +625,7 @@ const floor = computed(() => {
 
       <g v-for="item in drawn" :key="item.key">
         <animateTransform v-if="item.plug && !reduce" attributeName="transform" type="translate"
-          :values="item.plug.values" :keyTimes="PLUG_TIMES" calcMode="spline" :keySplines="PLUG_SPLINES"
+          :values="item.plug.values" :keyTimes="PLUG_TIMES" calcMode="linear"
           :dur="`${PLUG_DUR}s`" :begin="`${item.plug.delay}s`" repeatCount="indefinite" />
         <template v-for="(p, i) in item.prims" :key="i">
           <template v-if="p.el === 'polygon' && p.glow !== undefined">
@@ -604,7 +638,10 @@ const floor = computed(() => {
             <animate v-if="p.anim && !reduce" attributeName="points" :values="p.anim.values"
               :dur="`${p.anim.dur}s`" repeatCount="indefinite" />
           </polygon>
-          <path v-else-if="p.el === 'path'" :class="p.cls" :d="p.d" />
+          <path v-else-if="p.el === 'path'" :class="p.cls" :d="p.d">
+            <animate v-if="p.dAnim && !reduce" attributeName="d" :values="p.dAnim.values" :keyTimes="PLUG_TIMES"
+              :dur="`${PLUG_DUR}s`" :begin="`${p.dAnim.delay}s`" repeatCount="indefinite" />
+          </path>
           <ellipse v-else-if="p.el === 'ellipse'" :class="p.cls" :cx="p.cx" :cy="p.cy" :rx="p.rx" :ry="p.ry" />
           <circle v-else :class="p.cls" :cx="p.cx" :cy="p.cy" :r="p.r" />
         </template>
@@ -617,7 +654,7 @@ const floor = computed(() => {
         :class="{ 'iso-label--core': l.core }"
       >
         <animateTransform v-if="l.plug && !reduce" attributeName="transform" type="translate"
-          :values="l.plug.values" :keyTimes="PLUG_TIMES" calcMode="spline" :keySplines="PLUG_SPLINES"
+          :values="l.plug.values" :keyTimes="PLUG_TIMES" calcMode="linear"
           :dur="`${PLUG_DUR}s`" :begin="`${l.plug.delay}s`" repeatCount="indefinite" />
         <rect
           v-if="l.core"
