@@ -9,25 +9,54 @@ import CaseDiagram from './CaseDiagram.vue'
 const count = caseStudies.length
 const active = ref(0)
 
-function go(i: number) {
-  active.value = ((i % count) + count) % count // wrap around both ways
-}
-const next = () => go(active.value + 1)
-const prev = () => go(active.value - 1)
-
 // How far the cards are being dragged, in cards: 0.5 means half a card
 // toward the next one. It stays 0 unless a drag is in progress.
 const drag = ref(0)
 const dragging = ref(false)
 
-// Signed distance from the front position, so the ring wraps: with four
-// cards the one opposite the active card sits straight behind it. While
+// Signed distance from the front position, so the ring wraps. While
 // dragging the distance is fractional and the cards follow the pointer.
-function offsetOf(i: number) {
-  let d = i - active.value - drag.value
+function offsetFor(i: number, at: number, dragBy = 0) {
+  let d = i - at - dragBy
   if (d > count / 2) d -= count
   if (d < -count / 2) d += count
   return d
+}
+
+// When the ring wraps, a hidden card behind the stack can change sides (from
+// far right to the left, say). Sliding it across would sweep it through the
+// other cards, so it first jumps, unseen and without a transition, to the far
+// end of the side it is entering from, and only then slides in.
+const warp = ref<Record<number, number>>({})
+
+function go(i: number) {
+  const target = ((i % count) + count) % count // wrap around both ways
+  const jumps: Record<number, number> = {}
+  for (let k = 0; k < count; k++) {
+    const before = offsetFor(k, active.value, drag.value)
+    const after = offsetFor(k, target)
+    if (before !== 0 && after !== 0 && Math.sign(before) !== Math.sign(after)) {
+      jumps[k] = Math.sign(after) * Math.max(2, Math.abs(before))
+    }
+  }
+  if (Object.keys(jumps).length === 0) {
+    active.value = target
+    return
+  }
+  warp.value = jumps
+  // Two frames: one to paint the jump, then move with transitions back on.
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      warp.value = {}
+      active.value = target
+    }),
+  )
+}
+const next = () => go(active.value + 1)
+const prev = () => go(active.value - 1)
+
+function offsetOf(i: number) {
+  return warp.value[i] ?? offsetFor(i, active.value, drag.value)
 }
 
 const cards = computed(() =>
@@ -35,17 +64,20 @@ const cards = computed(() =>
     const offset = offsetOf(i)
     const abs = Math.abs(offset)
     const rounded = Math.round(abs)
-    // Full opacity in front, 0.55 beside it, fading out on the way behind.
-    const opacity = abs <= 1 ? 1 - 0.45 * abs : Math.max(0, 0.55 * (2 - abs))
+    // Cards stay opaque so they never show through each other; side cards
+    // are dimmed by an overlay instead, and fade out only on the way behind.
+    const opacity = abs <= 1 ? 1 : Math.max(0, 2 - abs)
     return {
       study,
       i,
       offset,
       isActive: i === active.value,
       isVisible: rounded <= 1,
+      isWarping: i in warp.value,
       style: {
         '--offset': offset,
         '--abs': abs,
+        '--dim': Math.min(abs, 1) * 0.45,
         opacity,
         zIndex: Math.round((count - abs) * 10),
       },
@@ -80,8 +112,9 @@ function onPointerDown(e: PointerEvent) {
   startX = e.clientX
   startY = e.clientY
   const front = stage.value?.querySelector<HTMLElement>('.case.is-active')
-  // One card step moves a card by --shift of its width; use roughly that.
-  cardWidth = (front?.offsetWidth ?? 500) * 0.6
+  // One step turns the ring by a sixth, moving the next card about three
+  // quarters of a card width into the centre.
+  cardWidth = (front?.offsetWidth ?? 500) * 0.75
 }
 
 function onPointerMove(e: PointerEvent) {
@@ -148,6 +181,7 @@ function onClickCapture(e: MouseEvent) {
             'is-active': c.isActive,
             'is-side': !c.isActive && c.isVisible,
             'is-back': !c.isVisible,
+            'is-warping': c.isWarping,
           }"
           :style="c.style"
           role="group"
@@ -211,12 +245,13 @@ function onClickCapture(e: MouseEvent) {
 </template>
 
 <style scoped>
-/* The outer box clips sideways so turned cards never widen the page; the
-   stage inside holds the perspective, so the 3D is not flattened. */
+/* The cards sit on the faces of a hexagonal ring that turns a sixth per
+   card. The ring's radius is the hexagon's apothem (card width x sqrt(3)/2)
+   plus a small gap, so the cards' rounded corners give a rounded hexagon.
+   The outer box clips sideways so the ring never widens the page. */
 .carousel {
-  --shift: 58%;
-  --depth: 240px;
-  --turn: 34deg;
+  --card-w: min(560px, calc(100vw - 48px));
+  --ring-r: calc(var(--card-w) * 0.866 + 14px);
   margin-top: 40px;
   overflow-x: clip;
   padding: 12px 0 4px;
@@ -243,7 +278,8 @@ function onClickCapture(e: MouseEvent) {
   display: grid;
   perspective: 1600px;
   perspective-origin: 50% 40%;
-  transform-style: preserve-3d;
+  /* No preserve-3d: each card is drawn flat and stacked by z-index, so cards
+     passing each other mid-move never cut through one another in 3D. */
   max-width: var(--max-width);
   margin: 0 auto;
   padding: 0 24px;
@@ -258,28 +294,44 @@ function onClickCapture(e: MouseEvent) {
   display: flex;
   flex-direction: column;
   gap: 22px;
-  width: min(560px, 100%);
+  width: var(--card-w);
   padding: 22px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow);
-  transform: translateX(calc(var(--offset) * var(--shift)))
-    translateZ(calc(var(--abs) * var(--depth) * -1))
-    rotateY(calc(var(--offset) * var(--turn) * -1));
+  transform: translateZ(calc(var(--ring-r) * -1)) rotateY(calc(var(--offset) * 60deg))
+    translateZ(var(--ring-r));
   transition: transform 0.7s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.5s ease,
     filter 0.5s ease, border-color 0.2s ease, box-shadow 0.2s ease;
   backface-visibility: hidden;
 }
 
+/* Dims cards away from the front. */
+.case::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: var(--radius);
+  background: var(--bg);
+  opacity: var(--dim);
+  pointer-events: none;
+  transition: opacity 0.5s ease;
+}
+
+.case.is-warping,
+.case.is-warping::after,
+.carousel.is-dragging .case::after {
+  transition: none;
+}
+
 .case.is-side {
-  filter: saturate(0.7);
   cursor: pointer;
 }
 
-.case.is-side:hover {
-  filter: saturate(0.9) brightness(1.03);
+.case.is-side:hover::after {
+  opacity: 0.25;
 }
 
 .case.is-back {
@@ -440,18 +492,9 @@ function onClickCapture(e: MouseEvent) {
   white-space: nowrap;
 }
 
-@media (max-width: 820px) {
-  .carousel {
-    --shift: 70%;
-    --depth: 180px;
-    --turn: 40deg;
-  }
-}
-
 @media (max-width: 560px) {
   .carousel {
-    --shift: 82%;
-    --depth: 140px;
+    --card-w: calc(100vw - 64px);
   }
 
   .carousel__stage {
