@@ -112,8 +112,9 @@ function onPointerDown(e: PointerEvent) {
   startX = e.clientX
   startY = e.clientY
   const front = stage.value?.querySelector<HTMLElement>('.case.is-active')
-  // One card step moves a card by --shift of its width; use roughly that.
-  cardWidth = (front?.offsetWidth ?? 500) * 0.6
+  // One step turns the ring by a sixth, moving the next card about three
+  // quarters of a card width into the centre.
+  cardWidth = (front?.offsetWidth ?? 500) * 0.75
 }
 
 function onPointerMove(e: PointerEvent) {
@@ -244,12 +245,13 @@ function onClickCapture(e: MouseEvent) {
 </template>
 
 <style scoped>
-/* The outer box clips sideways so turned cards never widen the page; the
-   stage inside holds the perspective, so the 3D is not flattened. */
+/* The cards sit on the faces of a hexagonal ring that turns a sixth per
+   card. The ring's radius is the hexagon's apothem (card width x sqrt(3)/2)
+   plus a small gap, so the cards' rounded corners give a rounded hexagon.
+   The outer box clips sideways so the ring never widens the page. */
 .carousel {
-  --shift: 58%;
-  --depth: 240px;
-  --turn: 34deg;
+  --card-w: min(560px, calc(100vw - 48px));
+  --ring-r: calc(var(--card-w) * 0.866 + 14px);
   margin-top: 40px;
   overflow-x: clip;
   padding: 12px 0 4px;
@@ -292,16 +294,15 @@ function onClickCapture(e: MouseEvent) {
   display: flex;
   flex-direction: column;
   gap: 22px;
-  width: min(560px, 100%);
+  width: var(--card-w);
   padding: 22px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow);
-  transform: translateX(calc(var(--offset) * var(--shift)))
-    translateZ(calc(var(--abs) * var(--depth) * -1))
-    rotateY(calc(var(--offset) * var(--turn) * -1));
+  transform: translateZ(calc(var(--ring-r) * -1)) rotateY(calc(var(--offset) * 60deg))
+    translateZ(var(--ring-r));
   transition: transform 0.7s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.5s ease,
     filter 0.5s ease, border-color 0.2s ease, box-shadow 0.2s ease;
   backface-visibility: hidden;
@@ -491,18 +492,9 @@ function onClickCapture(e: MouseEvent) {
   white-space: nowrap;
 }
 
-@media (max-width: 820px) {
-  .carousel {
-    --shift: 70%;
-    --depth: 180px;
-    --turn: 40deg;
-  }
-}
-
 @media (max-width: 560px) {
   .carousel {
-    --shift: 82%;
-    --depth: 140px;
+    --card-w: calc(100vw - 64px);
   }
 
   .carousel__stage {
