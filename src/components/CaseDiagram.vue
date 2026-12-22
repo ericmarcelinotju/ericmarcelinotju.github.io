@@ -16,7 +16,7 @@ const reduce =
   window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
 type Tone = 'core' | 'node' | 'accent'
-type Shape = 'box' | 'cyl' | 'person' | 'monitor' | 'phone' | 'door' | 'hub' | 'plug'
+type Shape = 'box' | 'cyl' | 'person' | 'monitor' | 'phone' | 'door' | 'hub' | 'plug' | 'lock' | 'router'
 
 interface Block {
   shape: Shape
@@ -35,6 +35,10 @@ interface Block {
   layers?: number
   /** Plug in and out: slide this far (grid units) toward `toward`, with a delay. */
   plug?: { dx: number; dy: number; delay: number }
+  /** Float the core tag this many units above the block (clear of a shackle or antennas). */
+  tagAbove?: number
+  /** Nudge the tag sideways on screen, in pixels, to keep it off neighbours. */
+  tagDx?: number
   /** For a hub: the sockets in its wall, by angle, each glowing in time with its plug. */
   sockets?: { a: number; delay: number }[]
 }
@@ -82,6 +86,8 @@ interface Prim {
   anim?: { values: string; dur: number }
   /** Fades in while the plug with this delay is docked. */
   glow?: number
+  /** Blinks on and off (a status light), starting after this many seconds. */
+  blink?: number
   /** Animated path, in step with the plug timeline that starts at this delay. */
   dAnim?: { values: string; delay: number }
 }
@@ -202,7 +208,89 @@ function shapePrims(b: Block): Prim[] {
       return hubPrims(b)
     case 'plug':
       return plugPrims(b)
+    case 'lock':
+      return lockPrims(b)
+    case 'router':
+      return routerPrims(b)
   }
+}
+
+// A polygon flat on the +x face of a block (the face toward the flow), from
+// points given as (y, z) pairs on that face.
+const onXFace = (x: number, yz: [number, number][]) => pts(yz.map(([y, z]) => iso(x, y, z)))
+
+// The identity service: a padlock. A body with a keyhole on the face toward
+// the apps, and a shackle arching over the top in the plane across the flow.
+function lockPrims(b: Block): Prim[] {
+  const z = b.z ?? 0
+  const cx = b.x + b.w / 2
+  const cy = b.y + b.d / 2
+  const out: Prim[] = []
+  // Shackle: two legs and a half circle, drawn as a thick band (dark edge,
+  // lighter core) so it reads as a round steel bar.
+  const r = b.d * 0.34
+  const legs = 0.75
+  const steps = 18
+  const arc: P[] = [iso(cx, cy - r, z + b.h - 0.05), iso(cx, cy - r, z + b.h + legs)]
+  for (let k = 1; k < steps; k++) {
+    const t = Math.PI - (k / steps) * Math.PI
+    arc.push(iso(cx, cy + Math.cos(t) * r, z + b.h + legs + Math.sin(t) * r))
+  }
+  arc.push(iso(cx, cy + r, z + b.h + legs), iso(cx, cy + r, z + b.h - 0.05))
+  const d = 'M' + arc.map(([a, c]) => `${f1(a)},${f1(c)}`).join(' L')
+  out.push({ el: 'path', cls: 'shackle-edge', d }, { el: 'path', cls: 'shackle', d })
+  // Body.
+  out.push(...boxPrims(b.x, b.y, z, b.w, b.d, b.h, b.tone))
+  // A lighter band around the top of the body, like a lock's bevelled rim.
+  out.push(...boxPrims(b.x - 0.04, b.y - 0.04, z + b.h - 0.22, b.w + 0.08, b.d + 0.08, 0.22, 'rim'))
+  // Keyhole on the +x face: a round hole and a tapering slot below it.
+  const fx = b.x + b.w
+  const kz = z + b.h * 0.55
+  const hole: [number, number][] = []
+  for (let k = 0; k < 16; k++) {
+    const t = (k / 16) * Math.PI * 2
+    hole.push([cy + Math.cos(t) * 0.2, kz + Math.sin(t) * 0.2])
+  }
+  out.push({ el: 'polygon', cls: 'keyhole', points: onXFace(fx, hole) })
+  out.push({
+    el: 'polygon',
+    cls: 'keyhole',
+    points: onXFace(fx, [[cy - 0.09, kz], [cy + 0.09, kz], [cy + 0.15, kz - 0.55], [cy - 0.15, kz - 0.55]]),
+  })
+  return out
+}
+
+// The tenant router: a network router. A low case with two antennas at the
+// back, and a row of blinking lights and ports on the face toward the databases.
+function routerPrims(b: Block): Prim[] {
+  const z = b.z ?? 0
+  const out: Prim[] = []
+  const antenna = (y: number) => {
+    const ax = b.x + 0.35
+    out.push(...cylPrims(ax, y, 0.12, z + b.h * 0.6, 1.5, 'node'))
+    const [tx, ty] = iso(ax, y, z + b.h * 0.6 + 1.5)
+    out.push({ el: 'circle', cls: 'antenna-tip', cx: tx, cy: ty, r: 3 })
+  }
+  // The antenna further back (smaller y) goes first; both sit behind the case.
+  antenna(b.y + 0.6)
+  antenna(b.y + b.d - 0.6)
+  out.push(...boxPrims(b.x, b.y, z, b.w, b.d, b.h, b.tone))
+  // Front panel: lights in a row, then ports.
+  const fx = b.x + b.w
+  const lights = 5
+  for (let k = 0; k < lights; k++) {
+    const [lx, ly] = iso(fx, b.y + 0.55 + k * 0.42, z + b.h * 0.62)
+    out.push({ el: 'circle', cls: 'led', cx: lx, cy: ly, r: 2.6, blink: k * 0.37 })
+  }
+  for (let k = 0; k < 3; k++) {
+    const y0 = b.y + b.d - 1.55 + k * 0.45
+    out.push({
+      el: 'polygon',
+      cls: 'port',
+      points: onXFace(fx, [[y0, z + b.h * 0.3], [y0 + 0.3, z + b.h * 0.3], [y0 + 0.3, z + b.h * 0.7], [y0, z + b.h * 0.7]]),
+    })
+  }
+  return out
 }
 
 // A box turned to face direction (ux, uy): length along it, width across.
@@ -456,11 +544,12 @@ function iamScene(): Scene {
   return throughScene(
     [row(1, 0, 'person', 'Employee', 'accent', { sub: 'one login' })],
     {
-      shape: 'box', x: 5.4, y: -0.4, w: 2.6, d: 8.6, h: 1.6, tone: 'core',
-      label: 'Identity', sub: 'SSO · roles · tokens',
+      shape: 'lock', x: 6.3, y: 2.8, w: 1.3, d: 2.2, h: 2.1, tone: 'core',
+      label: 'Identity', sub: 'SSO · roles · tokens', tagAbove: 2.6,
     },
     [row(0, 11.4, 'box', 'HR', 'accent'), row(1, 11.4, 'box', 'Finance', 'accent'), row(2, 11.4, 'box', 'Operations', 'accent')],
-    'An employee signs in once through the identity service, which issues tokens to three applications',
+    'An employee signs in once through the identity service, drawn as a padlock, which issues tokens to three applications',
+    true,
   )
 }
 
@@ -468,11 +557,12 @@ function multidbScene(): Scene {
   return throughScene(
     ['a.app.io', 'b.app.io', 'c.app.io'].map((l, i) => row(i, 0, 'monitor', l, 'node')),
     {
-      shape: 'box', x: 5.4, y: -0.4, w: 2.6, d: 8.6, h: 1.4, tone: 'core',
-      label: 'Tenant router', sub: 'resolve · catalog · pool',
+      shape: 'router', x: 5.6, y: 1.7, w: 2.4, d: 4.4, h: 0.8, tone: 'core',
+      label: 'Tenant router', sub: 'resolve · catalog · pool', tagAbove: 2.3, tagDx: 70,
     },
     ['Tenant A', 'Tenant B', 'Tenant C'].map((l, i) => row(i, 11.4, 'cyl', l, 'accent', { h: 1.3, layers: 3 })),
-    'Requests from three tenants pass through one tenant router, which connects each to its own database',
+    'Requests from three tenants pass through one tenant router, drawn as a network router, which connects each to its own database',
+    true,
   )
 }
 
@@ -541,9 +631,11 @@ const labels = computed(() =>
       const lift = b.shape === 'cyl' ? Math.min(b.w, b.d) * U * 0.35 : 0
       return {
         key: `l${i}`,
-        x,
+        x: x + (b.tagDx ?? 0),
         // Core labels sit in a tag centred on the block's top; the rest float above.
-        y: core ? y + (b.sub ? 14 : 6) : y - 10 - lift,
+        y: b.tagAbove
+          ? iso(b.x + b.w / 2, b.y + b.d / 2, (b.z ?? 0) + b.h + b.tagAbove)[1] - 4
+          : core ? y + (b.sub ? 14 : 6) : y - 10 - lift,
         // Rough tag width from character counts (bold sans, then mono).
         tagW: Math.max(b.label!.length * 8.4, (b.sub?.length ?? 0) * 5.9) + 20,
         text: b.label!,
@@ -643,7 +735,10 @@ const floor = computed(() => {
               :dur="`${PLUG_DUR}s`" :begin="`${p.dAnim.delay}s`" repeatCount="indefinite" />
           </path>
           <ellipse v-else-if="p.el === 'ellipse'" :class="p.cls" :cx="p.cx" :cy="p.cy" :rx="p.rx" :ry="p.ry" />
-          <circle v-else :class="p.cls" :cx="p.cx" :cy="p.cy" :r="p.r" />
+          <circle v-else :class="p.cls" :cx="p.cx" :cy="p.cy" :r="p.r">
+            <animate v-if="p.blink !== undefined && !reduce" attributeName="opacity" values="1;0.25;1;1"
+              keyTimes="0;0.2;0.4;1" dur="1.9s" :begin="`${p.blink}s`" repeatCount="indefinite" />
+          </circle>
         </template>
       </g>
 
@@ -838,6 +933,39 @@ ellipse {
   fill: none;
   stroke: color-mix(in srgb, var(--frosted-blue) 80%, var(--twilight-indigo));
   stroke-width: 1.2;
+}
+
+/* Padlock */
+.shackle-edge {
+  fill: none;
+  stroke: #5d6f82;
+  stroke-width: 9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.shackle {
+  fill: none;
+  stroke: #c3d0dc;
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.t-rim { stroke: #1a4f8a; stroke-width: 0.75; }
+.f-top.t-rim { fill: #5a9be0; }
+.f-left.t-rim { fill: #3f88d6; }
+.f-right.t-rim { fill: #2c6fb8; }
+.keyhole {
+  fill: var(--twilight-indigo);
+}
+
+/* Router */
+.antenna-tip {
+  fill: var(--twilight-indigo);
+}
+.port {
+  fill: var(--twilight-indigo);
+  stroke: rgba(255, 255, 255, 0.35);
+  stroke-width: 0.6;
 }
 
 /* Kernel plugs and sockets */
