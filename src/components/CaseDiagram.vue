@@ -219,44 +219,89 @@ function shapePrims(b: Block): Prim[] {
 // points given as (y, z) pairs on that face.
 const onXFace = (x: number, yz: [number, number][]) => pts(yz.map(([y, z]) => iso(x, y, z)))
 
-// The identity service: a padlock. A body with a keyhole on the face toward
-// the apps, and a shackle arching over the top in the plane across the flow.
+// The identity service: a padlock. The body is a rounded block (a rounded
+// profile across the flow, extruded along it) with a keyhole on the face
+// toward the apps; the shackle arches over the top in the same plane as that
+// face, so the lock reads face-on like a real padlock.
 function lockPrims(b: Block): Prim[] {
   const z = b.z ?? 0
-  const cx = b.x + b.w / 2
+  const x0 = b.x
+  const x1 = b.x + b.w
   const cy = b.y + b.d / 2
   const out: Prim[] = []
-  // Shackle: two legs and a half circle, drawn as a thick band (dark edge,
-  // lighter core) so it reads as a round steel bar.
-  const r = b.d * 0.34
-  const legs = 0.75
-  const steps = 18
-  const arc: P[] = [iso(cx, cy - r, z + b.h - 0.05), iso(cx, cy - r, z + b.h + legs)]
-  for (let k = 1; k < steps; k++) {
-    const t = Math.PI - (k / steps) * Math.PI
-    arc.push(iso(cx, cy + Math.cos(t) * r, z + b.h + legs + Math.sin(t) * r))
+
+  // Profile in (y, z), counter-clockwise: small radius on top, large below.
+  const rTop = 0.22
+  const rBot = Math.min(b.d, b.h) * 0.38
+  const y0 = b.y
+  const y1 = b.y + b.d
+  const zt = z + b.h
+  const arcPts = (cy0: number, cz0: number, r: number, from: number, to: number) => {
+    const list: [number, number][] = []
+    const n = 8
+    for (let k = 0; k <= n; k++) {
+      const t = from + ((to - from) * k) / n
+      list.push([cy0 + Math.cos(t) * r, cz0 + Math.sin(t) * r])
+    }
+    return list
   }
-  arc.push(iso(cx, cy + r, z + b.h + legs), iso(cx, cy + r, z + b.h - 0.05))
-  const d = 'M' + arc.map(([a, c]) => `${f1(a)},${f1(c)}`).join(' L')
-  out.push({ el: 'path', cls: 'shackle-edge', d }, { el: 'path', cls: 'shackle', d })
-  // Body.
-  out.push(...boxPrims(b.x, b.y, z, b.w, b.d, b.h, b.tone))
-  // A lighter band around the top of the body, like a lock's bevelled rim.
-  out.push(...boxPrims(b.x - 0.04, b.y - 0.04, z + b.h - 0.22, b.w + 0.08, b.d + 0.08, 0.22, 'rim'))
-  // Keyhole on the +x face: a round hole and a tapering slot below it.
-  const fx = b.x + b.w
-  const kz = z + b.h * 0.55
-  const hole: [number, number][] = []
-  for (let k = 0; k < 16; k++) {
-    const t = (k / 16) * Math.PI * 2
-    hole.push([cy + Math.cos(t) * 0.2, kz + Math.sin(t) * 0.2])
+  const profile: [number, number][] = [
+    ...arcPts(y0 + rBot, z + rBot, rBot, Math.PI, Math.PI * 1.5), // bottom left
+    ...arcPts(y1 - rBot, z + rBot, rBot, Math.PI * 1.5, Math.PI * 2), // bottom right
+    ...arcPts(y1 - rTop, zt - rTop, rTop, 0, Math.PI / 2), // top right
+    ...arcPts(y0 + rTop, zt - rTop, rTop, Math.PI / 2, Math.PI), // top left
+  ]
+
+  // Sides: one strip per profile edge, drawn only where it faces the viewer
+  // (normal . (1, 1, 1) > 0 in iso). Lit from above, so steep edges are darker.
+  for (let i = 0; i < profile.length; i++) {
+    const [ya, za] = profile[i]
+    const [yb, zb] = profile[(i + 1) % profile.length]
+    const ny = zb - za
+    const nz = -(yb - ya)
+    if (ny + nz <= 0) continue
+    const len = Math.hypot(ny, nz) || 1
+    const up = nz / len
+    const shade = up > 0.7 ? 'f-top' : up > 0.2 ? 'f-mid' : 'f-left'
+    out.push({
+      el: 'polygon',
+      cls: `${shade} t-${b.tone} lock-side`,
+      points: pts([iso(x0, ya, za), iso(x0, yb, zb), iso(x1, yb, zb), iso(x1, ya, za)]),
+    })
   }
-  out.push({ el: 'polygon', cls: 'keyhole', points: onXFace(fx, hole) })
+  // Front face, toward the apps.
+  out.push({ el: 'polygon', cls: `f-right t-${b.tone}`, points: onXFace(x1, profile) })
+  // A lighter plate around the keyhole.
+  const kz = z + b.h * 0.48
+  const ring = (r: number): [number, number][] =>
+    Array.from({ length: 20 }, (_, k) => {
+      const t = (k / 20) * Math.PI * 2
+      return [cy + Math.cos(t) * r, kz + 0.05 + Math.sin(t) * r] as [number, number]
+    })
+  out.push({ el: 'polygon', cls: 'key-plate', points: onXFace(x1, ring(0.42)) })
+  // Keyhole: a round hole and a tapering slot below it.
+  out.push({ el: 'polygon', cls: 'keyhole', points: onXFace(x1, ring(0.14).map(([y, zz]) => [y, zz + 0.1])) })
   out.push({
     el: 'polygon',
     cls: 'keyhole',
-    points: onXFace(fx, [[cy - 0.09, kz], [cy + 0.09, kz], [cy + 0.15, kz - 0.55], [cy - 0.15, kz - 0.55]]),
+    points: onXFace(x1, [[cy - 0.06, kz + 0.12], [cy + 0.06, kz + 0.12], [cy + 0.12, kz - 0.28], [cy - 0.12, kz - 0.28]]),
   })
+
+  // Shackle: two legs rising out of the top and a half circle between them,
+  // in the plane through the middle of the body. It is drawn after the body:
+  // all of it is above the top surface, so nothing of the body hides it.
+  const sx = (x0 + x1) / 2
+  const r = b.d * 0.3
+  const legs = 0.5
+  const steps = 20
+  const arc: P[] = [iso(sx, cy - r, zt), iso(sx, cy - r, zt + legs)]
+  for (let k = 1; k < steps; k++) {
+    const t = Math.PI - (k / steps) * Math.PI
+    arc.push(iso(sx, cy + Math.cos(t) * r, zt + legs + Math.sin(t) * r))
+  }
+  arc.push(iso(sx, cy + r, zt + legs), iso(sx, cy + r, zt))
+  const d = 'M' + arc.map(([a, c]) => `${f1(a)},${f1(c)}`).join(' L')
+  out.push({ el: 'path', cls: 'shackle-edge', d }, { el: 'path', cls: 'shackle', d })
   return out
 }
 
@@ -544,8 +589,8 @@ function iamScene(): Scene {
   return throughScene(
     [row(1, 0, 'person', 'Employee', 'accent', { sub: 'one login' })],
     {
-      shape: 'lock', x: 6.3, y: 2.8, w: 1.3, d: 2.2, h: 2.1, tone: 'core',
-      label: 'Identity', sub: 'SSO · roles · tokens', tagAbove: 2.6,
+      shape: 'lock', x: 6.4, y: 2.6, w: 1.1, d: 2.6, h: 1.9, tone: 'core',
+      label: 'Identity', sub: 'SSO · roles · tokens', tagAbove: 2.1,
     },
     [row(0, 11.4, 'box', 'HR', 'accent'), row(1, 11.4, 'box', 'Finance', 'accent'), row(2, 11.4, 'box', 'Operations', 'accent')],
     'An employee signs in once through the identity service, drawn as a padlock, which issues tokens to three applications',
@@ -950,10 +995,14 @@ ellipse {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.t-rim { stroke: #1a4f8a; stroke-width: 0.75; }
-.f-top.t-rim { fill: #5a9be0; }
-.f-left.t-rim { fill: #3f88d6; }
-.f-right.t-rim { fill: #2c6fb8; }
+.f-mid.t-core { fill: #3479c6; }
+/* Seams between a rounded body's strips would show as hairlines. */
+.lock-side { stroke-width: 0.4; }
+.key-plate {
+  fill: #c3d0dc;
+  stroke: #5d6f82;
+  stroke-width: 0.8;
+}
 .keyhole {
   fill: var(--twilight-indigo);
 }
